@@ -37,9 +37,10 @@ import {
   WorkspaceShell,
 } from '@/components/workspace/workspace-shell'
 import { StatusBadge, type BadgeTone } from '@/components/workspace/status-badge'
-import { AGENT_LAYER_LABELS, AGENT_LAYERS, type Agent, type AgentLayer, type MissionEvent } from '@/lib/missions/types'
+import { AGENT_LAYER_LABELS, AGENT_LAYERS, type Agent, type AgentLayer, type MissionEvent, type Task } from '@/lib/missions/types'
 import { modelChoicesForCli } from '@/lib/missions/cli-models'
 import { deriveAgentActivity, type AgentActivity, type AgentLiveState } from '@/lib/missions/agent-live-state'
+import { Leaderboard } from '@/components/agency/leaderboard'
 
 const POLL_MS = 6000
 
@@ -302,6 +303,7 @@ export function AgencyWorkspace({ embedded = false }: { embedded?: boolean }) {
   const [agents, setAgents] = useState<AgencyAgent[]>([])
   const [activity, setActivity] = useState<ActivityEvent[]>([])
   const [inspecting, setInspecting] = useState<AgencyAgent | null>(null)
+  const [tasks, setTasks] = useState<Task[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [hiring, setHiring] = useState(false)
@@ -316,6 +318,7 @@ export function AgencyWorkspace({ embedded = false }: { embedded?: boolean }) {
       if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`)
       setAgents(data.agents ?? [])
       setActivity(data.activity ?? [])
+      setTasks(data.tasks ?? [])
       setError(null)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'failed to load')
@@ -470,6 +473,10 @@ export function AgencyWorkspace({ embedded = false }: { embedded?: boolean }) {
       )}
 
       {loading && agents.length === 0 && <p className="font-mono text-xs text-muted-foreground">loading…</p>}
+
+      <div className="mb-8">
+        <Leaderboard agents={agents} tasks={tasks} />
+      </div>
 
       <div className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_340px]">
         {/* ── Org chart ────────────────────────────────────────── */}

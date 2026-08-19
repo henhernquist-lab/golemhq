@@ -415,6 +415,25 @@ export async function listTasks(missionId: string): Promise<Task[]> {
 }
 
 /**
+ * Every task across every mission, for roster-wide metrics.
+ *
+ * The Agency leaderboard scores an agent over its whole history, which is not
+ * scoped to one mission — listTasks(missionId) cannot answer it without N
+ * round trips. Bounded because the ratios only need finished work, and an
+ * unbounded roster query would grow without limit as missions accumulate.
+ */
+export async function listAllTasks(limit = 1000): Promise<Task[]> {
+  await ensureTaskColumns()
+  const { data, error } = await supabase
+    .from('tasks')
+    .select(taskColumns())
+    .order('created_at', { ascending: false })
+    .limit(limit)
+  if (error) fail('listAllTasks', error)
+  return ((data ?? []) as unknown as TaskRow[]).map(toTask)
+}
+
+/**
  * Move a task and log it. Stamps started_at on first entry to `running` and
  * completed_at on a terminal status, so the timeline doesn't have to be
  * reconstructed from the event log.
