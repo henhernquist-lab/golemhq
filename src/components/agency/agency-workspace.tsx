@@ -43,6 +43,7 @@ import { deriveAgentActivity, type AgentActivity, type AgentLiveState } from '@/
 import { Leaderboard } from '@/components/agency/leaderboard'
 import { PromptEditor } from '@/components/agency/prompt-editor'
 import { RunOutput, type RunResult } from '@/components/agency/run-output'
+import { MissionReplay } from '@/components/agency/mission-replay'
 
 const POLL_MS = 6000
 
@@ -531,6 +532,10 @@ export function AgencyWorkspace({ embedded = false }: { embedded?: boolean }) {
 
       <div className="mb-8">
         <Leaderboard agents={agents} tasks={tasks} />
+      </div>
+
+      <div className="mb-8">
+        <MissionReplay agents={agents} />
       </div>
 
       <div className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_340px]">
