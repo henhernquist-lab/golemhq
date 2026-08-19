@@ -535,6 +535,45 @@ export async function recordResult(
   }
 }
 
+/**
+ * Recent run results across the whole roster, for the Agency's per-agent run
+ * output view.
+ *
+ * Output is truncated server-side: a builder's stdout can be tens of kilobytes
+ * and the Agency payload is polled, so shipping it whole would make the shared
+ * poll heavier than everything else on the page combined. The tail is kept
+ * rather than the head — the end of a run is where the outcome is.
+ */
+export async function listRecentResults(limit = 40, maxOutputChars = 4000): Promise<TaskResult[]> {
+  const { data, error } = await supabase
+    .from('task_results')
+    .select('id, task_id, agent_id, output, success, error, duration_ms, created_at')
+    .order('created_at', { ascending: false })
+    .limit(limit)
+  if (error) fail('listRecentResults', error)
+  return ((data ?? []) as {
+    id: string
+    task_id: string
+    agent_id: string | null
+    output: string
+    success: boolean
+    error: string | null
+    duration_ms: number | null
+    created_at: string
+  }[]).map((r) => ({
+    id: r.id,
+    taskId: r.task_id,
+    agentId: r.agent_id,
+    output: (r.output ?? '').length > maxOutputChars
+      ? `…[truncated]\n${(r.output ?? '').slice(-maxOutputChars)}`
+      : (r.output ?? ''),
+    success: r.success,
+    error: r.error,
+    durationMs: r.duration_ms,
+    createdAt: r.created_at,
+  }))
+}
+
 export async function listResults(taskId: string): Promise<TaskResult[]> {
   const { data, error } = await supabase
     .from('task_results')

@@ -10,7 +10,7 @@
  */
 
 import { auth } from '@/lib/auth'
-import { listMissions, listAgents, getDetections, listAgentInstructions, listAgentModels, listRecentEvents, listAllTasks } from '@/lib/missions/store'
+import { listMissions, listAgents, getDetections, listAgentInstructions, listAgentModels, listRecentEvents, listAllTasks, listRecentResults } from '@/lib/missions/store'
 import { CHAT_REPO_PREFIX } from '@/lib/missions/agent-chat'
 import { AUDIT_REPO, latestAuditResults, type AuditResult } from '@/lib/missions/functional-audit'
 import type { AgentDetectionRecord } from '@/lib/missions/store'
@@ -25,13 +25,16 @@ export async function GET() {
   if (!session?.user) return Response.json({ error: 'Unauthorized' }, { status: 401 })
 
   try {
-    const [missions, agents, events, tasks] = await Promise.all([
+    const [missions, agents, events, tasks, results] = await Promise.all([
       listMissions(),
       listAgents(),
       listRecentEvents(150),
       // Roster-wide, for the leaderboard's success rate and wall-clock timing.
       // Same one-call-per-tab reasoning as the rest of this route.
       listAllTasks(),
+      // Real captured builder stdout, bounded and truncated. Feeds the
+      // per-agent run view off this one poll rather than a second connection.
+      listRecentResults(),
     ])
 
     let detections = new Map<string, AgentDetectionRecord>()
@@ -82,6 +85,7 @@ export async function GET() {
       })),
       activity,
       tasks,
+      results,
     })
   } catch (err) {
     return Response.json({ error: err instanceof Error ? err.message : 'failed to load agency data' }, { status: 500 })

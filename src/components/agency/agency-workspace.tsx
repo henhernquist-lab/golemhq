@@ -42,6 +42,7 @@ import { modelChoicesForCli } from '@/lib/missions/cli-models'
 import { deriveAgentActivity, type AgentActivity, type AgentLiveState } from '@/lib/missions/agent-live-state'
 import { Leaderboard } from '@/components/agency/leaderboard'
 import { PromptEditor } from '@/components/agency/prompt-editor'
+import { RunOutput, type RunResult } from '@/components/agency/run-output'
 
 const POLL_MS = 6000
 
@@ -314,6 +315,7 @@ export function AgencyWorkspace({ embedded = false }: { embedded?: boolean }) {
   const [inspecting, setInspecting] = useState<AgencyAgent | null>(null)
   const [tasks, setTasks] = useState<Task[]>([])
   const [promptFor, setPromptFor] = useState<AgencyAgent | null>(null)
+  const [results, setResults] = useState<RunResult[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [hiring, setHiring] = useState(false)
@@ -329,6 +331,7 @@ export function AgencyWorkspace({ embedded = false }: { embedded?: boolean }) {
       setAgents(data.agents ?? [])
       setActivity(data.activity ?? [])
       setTasks(data.tasks ?? [])
+      setResults(data.results ?? [])
       setError(null)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'failed to load')
@@ -400,6 +403,32 @@ export function AgencyWorkspace({ embedded = false }: { embedded?: boolean }) {
     return map
   }, [agents, activity])
 
+  // task_results.agent_id is null on older rows, so attribution falls back to
+  // the task's assigned_agent — both are real columns, neither is guessed.
+  const taskAgent = useMemo(() => {
+    const m = new Map<string, string>()
+    for (const t of tasks) if (t.assignedAgent) m.set(t.id, t.assignedAgent)
+    return m
+  }, [tasks])
+
+  const taskTitles = useMemo(() => {
+    const m = new Map<string, string>()
+    for (const t of tasks) m.set(t.id, t.title)
+    return m
+  }, [tasks])
+
+  const runsByAgent = useMemo(() => {
+    const m = new Map<string, RunResult[]>()
+    for (const r of results) {
+      const owner = r.agentId ?? taskAgent.get(r.taskId) ?? null
+      if (!owner) continue
+      const list = m.get(owner)
+      if (list) list.push(r)
+      else m.set(owner, [r])
+    }
+    return m
+  }, [results, taskAgent])
+
   const fireAgent = useCallback(async (agent: AgencyAgent) => {
     if (!window.confirm(`Remove ${agent.name} from the roster? Historical missions keep their event trail.`)) return
     const res = await fetch(`/api/missions/agents/${agent.id}`, { method: 'DELETE' })
@@ -459,6 +488,14 @@ export function AgencyWorkspace({ embedded = false }: { embedded?: boolean }) {
               close
             </button>
           </div>
+          <div className="mb-4">
+            <RunOutput
+              agentName={inspecting.name}
+              runs={runsByAgent.get(inspecting.id) ?? []}
+              taskTitles={taskTitles}
+            />
+          </div>
+
           <div className="flex max-h-64 flex-col gap-1.5 overflow-y-auto">
             {(liveByAgent.get(inspecting.id) ?? EMPTY_ACTIVITY).events.map((e) => (
               <div key={e.id} className="flex items-baseline gap-2 font-mono text-[10px] leading-4">
