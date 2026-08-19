@@ -25,7 +25,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   Network, Play, Pause, MessageSquare, Pencil, Plus, RefreshCw,
-  CheckCircle2, XCircle, HelpCircle, Ban, Loader2, Activity, Terminal, Trash2,
+  CheckCircle2, XCircle, HelpCircle, Ban, Loader2, Activity, Terminal, Trash2, FileText,
 } from 'lucide-react'
 
 import { HireWorkerPanel, type EditableAgent } from '@/components/missions/hire-worker'
@@ -41,6 +41,7 @@ import { AGENT_LAYER_LABELS, AGENT_LAYERS, type Agent, type AgentLayer, type Mis
 import { modelChoicesForCli } from '@/lib/missions/cli-models'
 import { deriveAgentActivity, type AgentActivity, type AgentLiveState } from '@/lib/missions/agent-live-state'
 import { Leaderboard } from '@/components/agency/leaderboard'
+import { PromptEditor } from '@/components/agency/prompt-editor'
 
 const POLL_MS = 6000
 
@@ -125,7 +126,7 @@ function AuditBadge({ agent, busy, onRun }: { agent: AgencyAgent; busy: boolean;
 }
 
 function AgentCard({
-  agent, relation, auditing, onToggleEnabled, onEdit, onChat, onAudit, onChangeModel, onFire, live, onInspect,
+  agent, relation, auditing, onToggleEnabled, onEdit, onChat, onAudit, onChangeModel, onFire, onEditPrompt, live, onInspect,
 }: {
   agent: AgencyAgent
   relation: ParentRelation<AgencyAgent>
@@ -136,6 +137,7 @@ function AgentCard({
   onAudit: () => void
   onChangeModel: (model: string | null) => void
   onFire: () => void
+  onEditPrompt: () => void
   live: AgentActivity
   onInspect: () => void
 }) {
@@ -270,6 +272,13 @@ function AgentCard({
             <MessageSquare className="h-3 w-3" /> chat
           </button>
         )}
+        <button
+          onClick={onEditPrompt}
+          title="View and edit the standing instructions prepended to every task this agent runs"
+          className="inline-flex items-center gap-1 font-mono text-[11px] leading-5 text-muted-foreground transition-colors hover:text-primary"
+        >
+          <FileText className="h-3 w-3" /> prompt
+        </button>
         <button onClick={onEdit} className="inline-flex items-center gap-1 font-mono text-[11px] leading-5 text-muted-foreground transition-colors hover:text-primary">
           <Pencil className="h-3 w-3" /> edit
         </button>
@@ -304,6 +313,7 @@ export function AgencyWorkspace({ embedded = false }: { embedded?: boolean }) {
   const [activity, setActivity] = useState<ActivityEvent[]>([])
   const [inspecting, setInspecting] = useState<AgencyAgent | null>(null)
   const [tasks, setTasks] = useState<Task[]>([])
+  const [promptFor, setPromptFor] = useState<AgencyAgent | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [hiring, setHiring] = useState(false)
@@ -474,6 +484,14 @@ export function AgencyWorkspace({ embedded = false }: { embedded?: boolean }) {
 
       {loading && agents.length === 0 && <p className="font-mono text-xs text-muted-foreground">loading…</p>}
 
+      {promptFor && (
+        <PromptEditor
+          key={promptFor.id}
+          agent={{ id: promptFor.id, name: promptFor.name, cliCommand: promptFor.cliCommand }}
+          onClose={() => setPromptFor(null)}
+        />
+      )}
+
       <div className="mb-8">
         <Leaderboard agents={agents} tasks={tasks} />
       </div>
@@ -503,6 +521,7 @@ export function AgencyWorkspace({ embedded = false }: { embedded?: boolean }) {
                 }}
                 onChangeModel={(m) => changeModel(a, m)}
                 onFire={() => fireAgent(a)}
+                onEditPrompt={() => { setChatAgent(null); setHiring(false); setEditing(null); setPromptFor(a) }}
                 live={liveByAgent.get(a.id) ?? EMPTY_ACTIVITY}
                 onInspect={() => setInspecting(inspecting?.id === a.id ? null : a)}
               />
