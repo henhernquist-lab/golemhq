@@ -137,13 +137,47 @@ async function ensureSprite(token: string, spriteName: string): Promise<void> {
 
 // ─── WS lifecycle ───────────────────────────────────────────────────────
 
+/**
+ * Environment the Sprite shell starts with.
+ *
+ * Sprites spawns exec sessions with TERM=dumb. Every colour-aware program —
+ * ls, git, npm, tsc — checks TERM and suppresses ANSI when it reads `dumb`,
+ * which is why the Cruise terminal rendered entirely monochrome. The bytes
+ * were never the problem: `ls --color=always` emits real ANSI over this
+ * transport and xterm.js renders it. Only the default was wrong.
+ *
+ * Passed as REPEATED `env=` query params, which is the shape the API accepts —
+ * verified against the live Sprite. A comma-separated list is taken as one
+ * literal value (TERM would become "xterm-256color,COLORTERM=truecolor"), and
+ * an arbitrary `&TERM=` param is ignored entirely.
+ *
+ * Deliberately only non-secret values. These end up in a request URL, so they
+ * are visible to anything that logs URLs on the provider side — the same
+ * reason this codebase refuses to put the auth token in a query string. See
+ * seedSpriteEnv() for the channel secrets should use instead.
+ */
+const SHELL_ENV: Record<string, string> = {
+  TERM: 'xterm-256color',
+  // Some tools (git's diff highlighting, several Node CLIs) gate 24-bit colour
+  // on COLORTERM specifically rather than on TERM.
+  COLORTERM: 'truecolor',
+}
+
 function buildExecUrl(spriteName: string, cols: number, rows: number): string {
   const name = encodeURIComponent(spriteName)
   const cmd = encodeURIComponent('bash')
+  const env = Object.entries(SHELL_ENV)
+    .map(([k, v]) => `&env=${encodeURIComponent(`${k}=${v}`)}`)
+    .join('')
   // TTY mode = raw binary frames xterm.js can write directly. stdin=true lets
   // the browser's keystrokes flow through. TTY default
   // max_run_after_disconnect=0 (forever) — the shell survives WS disconnects.
-  return `${SPRITES_WSS_BASE}/sprites/${name}/exec?cmd=${cmd}&tty=true&stdin=true&cols=${cols}&rows=${rows}`
+  //
+  // cols/rows are sent here AND as a resize frame on open: the API reports
+  // cols:0,rows:0 in session_info regardless of what these say, so the resize
+  // frame is what actually sets geometry. They are kept because they cost
+  // nothing and the API may start honouring them.
+  return `${SPRITES_WSS_BASE}/sprites/${name}/exec?cmd=${cmd}&tty=true&stdin=true&cols=${cols}&rows=${rows}${env}`
 }
 
 function buildAttachUrl(spriteName: string, spriteSessionId: string): string {
