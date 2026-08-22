@@ -1,0 +1,22 @@
+// Scoped typecheck for the multi-host dispatch work.
+//
+// The whole-project `tsc --noEmit` gets SIGTERM'd in this container regardless
+// of heap size (see CLAUDE.md), so the roots are narrowed to the files this
+// change touched. TypeScript still follows every import out of them, so the
+// modules they depend on are checked too — what is skipped is the rest of the
+// app, which this change did not touch.
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "incremental": false
+  },
+  "include": [
+    "next-env.d.ts",
+    "src/lib/missions/dispatch-capability.ts",
+    "src/lib/missions/scheduler.ts",
+    "src/components/missions/dispatch-gate.tsx",
+    "src/components/missions/head-agent.tsx",
+    "src/app/api/missions/dispatch-capability/route.ts",
+    "src/app/api/missions/[id]/dispatch/route.ts"
+  ]
+}

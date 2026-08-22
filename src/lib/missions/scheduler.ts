@@ -247,7 +247,7 @@ function pickAgent(task: Task, candidates: Agent[]): { agent: Agent; rationale: 
  * is not the same as known-absent, and excluding them would make the scheduler
  * silently depend on someone having run detection first.
  */
-async function dispatchableAgents(): Promise<{ agents: Agent[]; warning: string | null }> {
+export async function dispatchableAgents(): Promise<{ agents: Agent[]; warning: string | null }> {
   const enabled = await listAgents(2, true)
   if (enabled.length === 0) throw new SchedulerError('no enabled layer-2 agents to dispatch to')
 
