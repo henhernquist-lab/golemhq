@@ -25,7 +25,13 @@ import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { backend } from '@/lib/terminal/headless-run'
-import { getDetections, listAgents, type AgentDetectionRecord, type DetectionHost } from './store'
+import {
+  getDetections,
+  listAgents,
+  listHostDetections,
+  type AgentDetectionRecord,
+  type DetectionHost,
+} from './store'
 import { SchedulerError, dispatchableAgents } from './scheduler'
 
 /** Where the builders for this request would actually run. */
@@ -123,24 +129,34 @@ export async function dispatchCapability(): Promise<DispatchCapability> {
   const byId = new Map(enabled.map((a) => [a.id, a]))
 
   const hosts = new Map<DispatchHost, KnownHost>()
-  for (const [agentId, row] of detections) {
-    if (!row.detectedHost || !row.cliPath) continue
-    const agent = byId.get(agentId)
-    if (!agent) continue
-    const entry = hosts.get(row.detectedHost) ?? {
-      host: row.detectedHost,
-      builders: [],
-      lastDetectedAt: null,
-      isCurrent: row.detectedHost === host,
+  const add = (h: DetectionHost, agentName: string, at: string | null) => {
+    const entry = hosts.get(h) ?? { host: h, builders: [], lastDetectedAt: null, isCurrent: h === host }
+    entry.builders.push(agentName)
+    if (!entry.lastDetectedAt || (at ?? '') > entry.lastDetectedAt) entry.lastDetectedAt = at
+    hosts.set(h, entry)
+  }
+
+  // Per-host rows when the table exists; the single detected_host column
+  // otherwise. The fallback is not equivalent and should not be mistaken for
+  // it — that column holds one host, so whichever host swept last is the only
+  // one visible, and every other host reads as unprovisioned.
+  const perHost = await listHostDetections().catch(() => null)
+  if (perHost) {
+    for (const row of perHost) {
+      if (!row.cliPath) continue
+      const agent = byId.get(row.agentId)
+      if (agent) add(row.host, agent.name, row.detectedAt)
     }
-    entry.builders.push(agent.name)
-    if (!entry.lastDetectedAt || (row.detectedAt ?? '') > entry.lastDetectedAt) {
-      entry.lastDetectedAt = row.detectedAt
+    if (perHost.length === 0) detectionMissing = true
+  } else {
+    for (const [agentId, row] of detections) {
+      if (!row.detectedHost || !row.cliPath) continue
+      const agent = byId.get(agentId)
+      if (agent) add(row.detectedHost, agent.name, row.detectedAt)
     }
-    hosts.set(row.detectedHost, entry)
+    if (detections.size === 0) detectionMissing = true
   }
   const knownHosts = [...hosts.values()].sort((a, b) => Number(b.isCurrent) - Number(a.isCurrent))
-  if (detections.size === 0) detectionMissing = true
 
   // One source of truth about what is dispatchable: ask the Scheduler's own
   // gate rather than reimplementing it. It throws where it would refuse to

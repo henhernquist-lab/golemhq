@@ -14,6 +14,7 @@
     "next-env.d.ts",
     "src/lib/missions/dispatch-capability.ts",
     "src/lib/missions/scheduler.ts",
+    "src/lib/missions/store.ts",
     "src/components/missions/dispatch-gate.tsx",
     "src/components/missions/head-agent.tsx",
     "src/app/api/missions/dispatch-capability/route.ts",
