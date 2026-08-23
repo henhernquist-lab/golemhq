@@ -415,6 +415,25 @@ export async function listTasks(missionId: string): Promise<Task[]> {
 }
 
 /**
+ * Every task across every mission, for roster-wide metrics.
+ *
+ * The Agency leaderboard scores an agent over its whole history, which is not
+ * scoped to one mission — listTasks(missionId) cannot answer it without N
+ * round trips. Bounded because the ratios only need finished work, and an
+ * unbounded roster query would grow without limit as missions accumulate.
+ */
+export async function listAllTasks(limit = 1000): Promise<Task[]> {
+  await ensureTaskColumns()
+  const { data, error } = await supabase
+    .from('tasks')
+    .select(taskColumns())
+    .order('created_at', { ascending: false })
+    .limit(limit)
+  if (error) fail('listAllTasks', error)
+  return ((data ?? []) as unknown as TaskRow[]).map(toTask)
+}
+
+/**
  * Move a task and log it. Stamps started_at on first entry to `running` and
  * completed_at on a terminal status, so the timeline doesn't have to be
  * reconstructed from the event log.
@@ -548,6 +567,45 @@ export async function recordResult(
     durationMs: row.duration_ms,
     createdAt: row.created_at,
   }
+}
+
+/**
+ * Recent run results across the whole roster, for the Agency's per-agent run
+ * output view.
+ *
+ * Output is truncated server-side: a builder's stdout can be tens of kilobytes
+ * and the Agency payload is polled, so shipping it whole would make the shared
+ * poll heavier than everything else on the page combined. The tail is kept
+ * rather than the head — the end of a run is where the outcome is.
+ */
+export async function listRecentResults(limit = 40, maxOutputChars = 4000): Promise<TaskResult[]> {
+  const { data, error } = await supabase
+    .from('task_results')
+    .select('id, task_id, agent_id, output, success, error, duration_ms, created_at')
+    .order('created_at', { ascending: false })
+    .limit(limit)
+  if (error) fail('listRecentResults', error)
+  return ((data ?? []) as {
+    id: string
+    task_id: string
+    agent_id: string | null
+    output: string
+    success: boolean
+    error: string | null
+    duration_ms: number | null
+    created_at: string
+  }[]).map((r) => ({
+    id: r.id,
+    taskId: r.task_id,
+    agentId: r.agent_id,
+    output: (r.output ?? '').length > maxOutputChars
+      ? `…[truncated]\n${(r.output ?? '').slice(-maxOutputChars)}`
+      : (r.output ?? ''),
+    success: r.success,
+    error: r.error,
+    durationMs: r.duration_ms,
+    createdAt: r.created_at,
+  }))
 }
 
 export async function listResults(taskId: string): Promise<TaskResult[]> {

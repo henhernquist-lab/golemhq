@@ -25,7 +25,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   Network, Play, Pause, MessageSquare, Pencil, Plus, RefreshCw,
-  CheckCircle2, XCircle, HelpCircle, Ban, Loader2, Activity, Terminal, Trash2,
+  CheckCircle2, XCircle, HelpCircle, Ban, Loader2, Activity, Terminal, Trash2, FileText,
 } from 'lucide-react'
 
 import { HireWorkerPanel, type EditableAgent } from '@/components/missions/hire-worker'
@@ -37,10 +37,14 @@ import {
   WorkspaceShell,
 } from '@/components/workspace/workspace-shell'
 import { StatusBadge, type BadgeTone } from '@/components/workspace/status-badge'
-import { AGENT_LAYER_LABELS, AGENT_LAYERS, type Agent, type AgentLayer, type MissionEvent } from '@/lib/missions/types'
+import { AGENT_LAYER_LABELS, AGENT_LAYERS, type Agent, type AgentLayer, type MissionEvent, type Task } from '@/lib/missions/types'
 import { modelChoicesForCli } from '@/lib/missions/cli-models'
 import { deriveAgentActivity, agentOf, type AgentActivity, type AgentLiveState } from '@/lib/missions/agent-live-state'
 import { parseJsonResponse } from '@/lib/fetch-json'
+import { Leaderboard } from '@/components/agency/leaderboard'
+import { PromptEditor } from '@/components/agency/prompt-editor'
+import { RunOutput, type RunResult } from '@/components/agency/run-output'
+import { MissionReplay } from '@/components/agency/mission-replay'
 
 const POLL_MS = 6000
 
@@ -125,7 +129,7 @@ function AuditBadge({ agent, busy, onRun }: { agent: AgencyAgent; busy: boolean;
 }
 
 function AgentCard({
-  agent, relation, auditing, onToggleEnabled, onEdit, onChat, onAudit, onChangeModel, onFire, live, onInspect,
+  agent, relation, auditing, onToggleEnabled, onEdit, onChat, onAudit, onChangeModel, onFire, onEditPrompt, live, onInspect,
 }: {
   agent: AgencyAgent
   relation: ParentRelation<AgencyAgent>
@@ -136,6 +140,7 @@ function AgentCard({
   onAudit: () => void
   onChangeModel: (model: string | null) => void
   onFire: () => void
+  onEditPrompt: () => void
   live: AgentActivity
   onInspect: () => void
 }) {
@@ -270,6 +275,13 @@ function AgentCard({
             <MessageSquare className="h-3 w-3" /> chat
           </button>
         )}
+        <button
+          onClick={onEditPrompt}
+          title="View and edit the standing instructions prepended to every task this agent runs"
+          className="inline-flex items-center gap-1 font-mono text-[11px] leading-5 text-muted-foreground transition-colors hover:text-primary"
+        >
+          <FileText className="h-3 w-3" /> prompt
+        </button>
         <button onClick={onEdit} className="inline-flex items-center gap-1 font-mono text-[11px] leading-5 text-muted-foreground transition-colors hover:text-primary">
           <Pencil className="h-3 w-3" /> edit
         </button>
@@ -303,6 +315,9 @@ export function AgencyWorkspace({ embedded = false }: { embedded?: boolean }) {
   const [agents, setAgents] = useState<AgencyAgent[]>([])
   const [activity, setActivity] = useState<ActivityEvent[]>([])
   const [inspecting, setInspecting] = useState<AgencyAgent | null>(null)
+  const [tasks, setTasks] = useState<Task[]>([])
+  const [promptFor, setPromptFor] = useState<AgencyAgent | null>(null)
+  const [results, setResults] = useState<RunResult[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [hiring, setHiring] = useState(false)
@@ -313,10 +328,20 @@ export function AgencyWorkspace({ embedded = false }: { embedded?: boolean }) {
   const load = useCallback(async () => {
     try {
       const res = await fetch('/api/agency', { cache: 'no-store' })
-      const parsed = await parseJsonResponse<{ agents?: AgencyAgent[]; activity?: ActivityEvent[] }>(res)
+      // parseJsonResponse, not res.json(): B-10. An HTML 500 makes a bare
+      // .json() throw a parse error that then shows as the failure, hiding the
+      // real cause. Batch 12's tasks/results ride the same parsed payload.
+      const parsed = await parseJsonResponse<{
+        agents?: AgencyAgent[]
+        activity?: ActivityEvent[]
+        tasks?: Task[]
+        results?: RunResult[]
+      }>(res)
       if (!parsed.ok) throw new Error(parsed.message)
       setAgents(parsed.data.agents ?? [])
       setActivity(parsed.data.activity ?? [])
+      setTasks(parsed.data.tasks ?? [])
+      setResults(parsed.data.results ?? [])
       setError(null)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'failed to load')
@@ -400,6 +425,32 @@ export function AgencyWorkspace({ embedded = false }: { embedded?: boolean }) {
     return map
   }, [agents, activity])
 
+  // task_results.agent_id is null on older rows, so attribution falls back to
+  // the task's assigned_agent — both are real columns, neither is guessed.
+  const taskAgent = useMemo(() => {
+    const m = new Map<string, string>()
+    for (const t of tasks) if (t.assignedAgent) m.set(t.id, t.assignedAgent)
+    return m
+  }, [tasks])
+
+  const taskTitles = useMemo(() => {
+    const m = new Map<string, string>()
+    for (const t of tasks) m.set(t.id, t.title)
+    return m
+  }, [tasks])
+
+  const runsByAgent = useMemo(() => {
+    const m = new Map<string, RunResult[]>()
+    for (const r of results) {
+      const owner = r.agentId ?? taskAgent.get(r.taskId) ?? null
+      if (!owner) continue
+      const list = m.get(owner)
+      if (list) list.push(r)
+      else m.set(owner, [r])
+    }
+    return m
+  }, [results, taskAgent])
+
   const fireAgent = useCallback(async (agent: AgencyAgent) => {
     if (!window.confirm(`Remove ${agent.name} from the roster? Historical missions keep their event trail.`)) return
     const res = await fetch(`/api/missions/agents/${agent.id}`, { method: 'DELETE' })
@@ -459,6 +510,14 @@ export function AgencyWorkspace({ embedded = false }: { embedded?: boolean }) {
               close
             </button>
           </div>
+          <div className="mb-4">
+            <RunOutput
+              agentName={inspecting.name}
+              runs={runsByAgent.get(inspecting.id) ?? []}
+              taskTitles={taskTitles}
+            />
+          </div>
+
           <div className="flex max-h-64 flex-col gap-1.5 overflow-y-auto">
             {(liveByAgent.get(inspecting.id) ?? EMPTY_ACTIVITY).events.map((e) => (
               <div key={e.id} className="flex items-baseline gap-2 font-mono text-[10px] leading-4">
@@ -483,6 +542,22 @@ export function AgencyWorkspace({ embedded = false }: { embedded?: boolean }) {
       )}
 
       {loading && agents.length === 0 && <p className="font-mono text-xs text-muted-foreground">loading…</p>}
+
+      {promptFor && (
+        <PromptEditor
+          key={promptFor.id}
+          agent={{ id: promptFor.id, name: promptFor.name, cliCommand: promptFor.cliCommand }}
+          onClose={() => setPromptFor(null)}
+        />
+      )}
+
+      <div className="mb-8">
+        <Leaderboard agents={agents} tasks={tasks} />
+      </div>
+
+      <div className="mb-8">
+        <MissionReplay agents={agents} />
+      </div>
 
       <div className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_340px]">
         {/* ── Org chart ────────────────────────────────────────── */}
@@ -509,6 +584,7 @@ export function AgencyWorkspace({ embedded = false }: { embedded?: boolean }) {
                 }}
                 onChangeModel={(m) => changeModel(a, m)}
                 onFire={() => fireAgent(a)}
+                onEditPrompt={() => { setChatAgent(null); setHiring(false); setEditing(null); setPromptFor(a) }}
                 live={liveByAgent.get(a.id) ?? EMPTY_ACTIVITY}
                 onInspect={() => setInspecting(inspecting?.id === a.id ? null : a)}
               />

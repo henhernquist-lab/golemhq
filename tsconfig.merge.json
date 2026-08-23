@@ -1,0 +1,20 @@
+// Scoped typecheck for the merge reconciliation.
+//
+// Whole-project tsc gets SIGTERM'd in this container (CLAUDE.md), so the roots
+// are the files the merges actually touched. TypeScript still follows every
+// import out of them.
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": { "incremental": false },
+  "include": [
+    "next-env.d.ts",
+    "src/components/agency/agency-workspace.tsx",
+    "src/components/missions/head-agent.tsx",
+    "src/components/missions/missions-workspace.tsx",
+    "src/lib/missions/store.ts",
+    "src/lib/missions/scheduler.ts",
+    "src/lib/terminal/sprite-manager.ts",
+    "src/app/api/missions/start/route.ts",
+    "src/app/api/missions/[id]/dispatch/route.ts"
+  ]
+}

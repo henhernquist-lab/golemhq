@@ -12,7 +12,9 @@
  */
 
 import { requireHenryOwner } from '@/lib/auth-owner'
-import { deleteAgent, getAgentById, recordDetection, updateAgent, type UpdateAgentInput } from '@/lib/missions/store'
+import { deleteAgent, getAgentById, getAgentInstructions, recordDetection, updateAgent, type UpdateAgentInput } from '@/lib/missions/store'
+import { recordInstructionVersion } from '@/lib/missions/instruction-history'
+import { resolveResourceUserId } from '@/lib/resource-user'
 import { detectClis } from '@/lib/missions/cli-detect'
 
 export const runtime = 'nodejs'
@@ -78,6 +80,24 @@ export async function PATCH(req: Request, ctx: RouteCtx) {
     const existing = await getAgentById(id)
     if (!existing) return Response.json({ error: 'Agent not found' }, { status: 404 })
 
+    // Capture what the instructions USED to say, before the write replaces
+    // them. Only on an actual change: re-saving identical text is not a new
+    // version, and enable/disable toggles must not manufacture history.
+    // Instructions live on the agents row but are not part of the Agent type,
+    // so the previous text is read explicitly rather than off `existing`.
+    let historyKept: boolean | null = null
+    if (patch.instructions !== undefined) {
+      const previous = await getAgentInstructions(id)
+      // Re-saving identical text is not a new version, and an enable/disable
+      // toggle must not manufacture history.
+      if ((previous ?? null) !== (patch.instructions ?? null)) {
+        const savedBy = await resolveResourceUserId(
+          (gate.session?.user as { id?: string } | undefined)?.id ?? null,
+        )
+        historyKept = await recordInstructionVersion(id, previous, savedBy)
+      }
+    }
+
     const agent = await updateAgent(id, patch)
 
     // Detection is best-effort: it shells out to the builder host and can take
@@ -92,7 +112,10 @@ export async function PATCH(req: Request, ctx: RouteCtx) {
       }
     }
 
-    return Response.json({ agent, detection })
+    // historyKept === false means the history table is not applied yet; the
+    // save itself succeeded. The editor says so rather than implying versions
+    // are being kept when they are not.
+    return Response.json({ agent, detection, historyKept })
   } catch (err) {
     return Response.json({ error: err instanceof Error ? err.message : 'failed to update agent' }, { status: 400 })
   }
