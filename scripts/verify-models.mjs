@@ -101,6 +101,11 @@ async function probe(meta) {
   }
 }
 
+// Key-shape warnings first: when a key is the wrong KIND of credential, every
+// model on that provider 401s, and the prefix says why in one line.
+const { checkKeyFormats, formatKeyWarnings } = await import('../src/lib/model-key-format.ts')
+const keyWarnings = formatKeyWarnings(checkKeyFormats())
+
 const results = []
 for (const meta of MODEL_LIST) results.push(await probe(meta))
 
@@ -130,9 +135,10 @@ if (wantCatalog) {
 }
 
 if (asJson) {
-  console.log(JSON.stringify({ defaultModelId: DEFAULT_MODEL_ID, results, catalogs }, null, 2))
+  console.log(JSON.stringify({ defaultModelId: DEFAULT_MODEL_ID, keyWarnings, results, catalogs }, null, 2))
 } else {
   const MARK = { LIVE: '✓', RETIRED: '✗', UNAUTHORIZED: '✗', ERROR: '!', NOKEY: '-' }
+  for (const line of keyWarnings) console.log(`  ⚠ ${line}`)
   console.log(`\nDEFAULT_MODEL_ID = ${DEFAULT_MODEL_ID}`)
   console.log(`\n  ST  STATE         MODEL                              HTTP  DETAIL`)
   for (const r of results) {

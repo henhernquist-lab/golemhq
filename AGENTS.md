@@ -132,6 +132,7 @@ A task is not done because it compiles. Before reporting:
  State plainly what you did not verify and what it would take. "Untested in a real browser" is an acceptable report; implying otherwise is not.
  Prove behavior with a paired assertion where possible — e.g. a tool-call event and an independently computed correct answer; a generated file and a check of its contents. "File exists" passes on silence.
  Run a control when claiming a feature changed model behavior (same task with and without it).
+ `pnpm verify:models` if you touched the model registry, a provider key, or anything that calls a model. It probes every MODEL_LIST entry through the app's own getChatModel and prints the real status code, and exits 1 when the registry still offers something uncallable. Six of seven models were dead for two days — including DEFAULT_MODEL_ID, retired by NVIDIA NIM on 2026-08-21 — and the only symptom anyone saw was "planning is flaky". Note a LIVE result only means the model answered an 8-token prompt: nemotron-super-49b passed that 3/3 at 790ms and still failed 3/3 at planning a four-task graph. Qualify a default on the real workload, not on the ping.
  List any migration that now needs applying.
 8. Hard boundaries — no edits without explicit approval
 src/lib/auth.ts — changing JWT callbacks, providers, or session.user.id semantics breaks sign-in everywhere.

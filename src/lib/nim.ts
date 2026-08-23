@@ -156,6 +156,25 @@ export const MODEL_LIST: ModelMeta[] = [
     toolResultMaxChars: 2800,
   },
   {
+    // Added so the Command tab's model picker has a real second option — with
+    // the retired entries filtered out the registry was down to one model, and
+    // a picker with one choice is not a choice. Qualified on the planner, not
+    // on a ping: 3/3 real planMission runs, ~17.2s, three tasks every time.
+    id: 'openai/gpt-oss-20b',
+    label: 'GPT-OSS 20B',
+    company: 'Groq',
+    description: 'Small, fast open-source OpenAI model on Groq.',
+    scopes: ['chat', 'drive'],
+    supportsReasoning: true,
+    // Same Groq prompt/reservation economics as its 120B sibling — the tier
+    // and the ceiling are about the per-minute budget, not model size, and
+    // both share one org-wide TPM pool.
+    systemPromptTier: 'haiku',
+    maxOutputTokens: 2048,
+    maxOutputTokensWithTools: 1024,
+    toolResultMaxChars: 2800,
+  },
+  {
     id: 'z-ai/glm-5.2',
     retired:
       'NVIDIA NIM end-of-life 2026-08-21T09:00Z (410). Was DEFAULT_MODEL_ID; every planMission call failed with an empty error for two days before anyone traced it. Verified by scripts/verify-models.mjs.',
@@ -452,6 +471,10 @@ const PROVIDERS: Record<string, ProviderConfig> = {
   'deepseek-ai/deepseek-v4-pro': {
     baseURL: NIM_BASE,
     getApiKey: () => process.env.DEEPSEEK_API_KEY ?? process.env.NVIDIA_API_KEY ?? '',
+  },
+  'openai/gpt-oss-20b': {
+    baseURL: GROQ_BASE,
+    getApiKey: () => process.env.GROQ_API_KEY ?? '',
   },
   // GLM 5.2 — NVIDIA NIM, confirmed live and free-tier capable.
   'z-ai/glm-5.2': {

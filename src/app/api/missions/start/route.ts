@@ -21,6 +21,7 @@ import { resolveResourceUserId } from '@/lib/resource-user'
 import { readRequestJson } from '@/lib/request-json'
 import { createMission, listTasks, MissionStoreError } from '@/lib/missions/store'
 import { planMission, PlannerError, BudgetExceededError } from '@/lib/missions/planner'
+import { listModels, DEFAULT_MODEL_ID } from '@/lib/nim'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -31,7 +32,7 @@ export async function POST(req: Request) {
   if (response) return response
 
   const body = await readRequestJson(req)
-  const { goal, repo } = body as { goal?: string; repo?: string }
+  const { goal, repo, modelId } = body as { goal?: string; repo?: string; modelId?: string }
 
   if (typeof goal !== 'string' || goal.trim().length < 8) {
     return Response.json(
@@ -46,6 +47,25 @@ export async function POST(req: Request) {
   const cwd = process.env.GOLEM_REPO_ROOT?.trim() || process.cwd()
   const targetRepo = repo?.trim() || 'golemhq/enry.agent'
 
+  // Validated against listModels(), not MODEL_LIST: listModels drops entries
+  // whose provider has retired them, so an id that only resolves to a 410 is
+  // refused here rather than after the mission row exists and the spend has
+  // started. planMission has always accepted a modelId — nothing exposed it,
+  // so the only way to plan with anything but the default was a script.
+  const requestedModel = typeof modelId === 'string' ? modelId.trim() : ''
+  if (requestedModel && !listModels().some((m) => m.id === requestedModel)) {
+    const available = listModels().map((m) => m.id)
+    return Response.json(
+      {
+        error: `Unknown or retired model "${requestedModel}". Available: ${available.join(', ')}`,
+        kind: 'model',
+        available,
+      },
+      { status: 400 },
+    )
+  }
+  const planModelId = requestedModel || DEFAULT_MODEL_ID
+
   // missions.created_by is a uuid referencing profiles(id); the session
   // carries profiles.google_id, which is not the same thing and is rejected by
   // Postgres as malformed uuid input.
@@ -56,13 +76,16 @@ export async function POST(req: Request) {
     const mission = await createMission(targetRepo, goal.trim(), createdBy)
     missionId = mission.id
 
-    const planned = await planMission(mission.id, { cwd })
+    const planned = await planMission(mission.id, { cwd, modelId: planModelId })
     const tasks = await listTasks(mission.id)
 
     return Response.json({
       mission: { ...mission, status: 'running' },
       tasks,
       usage: planned.usage,
+      // Echoed so the caller can tell an honoured override from a silent
+      // fallback to the default — the planner.usage event records it too.
+      modelId: planned.modelId,
     })
   } catch (err) {
     // Every failure mode here is one a human needs the reason for: an active

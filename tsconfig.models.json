@@ -10,6 +10,8 @@
     "next-env.d.ts",
     "src/lib/nim.ts",
     "src/lib/missions/planner.ts",
+    "src/app/api/missions/start/route.ts",
+    "src/components/missions/head-agent.tsx",
     "src/components/agent/agent-cockpit.tsx",
     "src/components/terminal/terminal-chat.tsx",
     "src/components/dashboard/model-status-card.tsx",
