@@ -77,7 +77,7 @@ const SECTIONS: { title: string; items: NavItem[] }[] = [
 /** Demoted, low-traffic destinations — present but not competing for primary attention. */
 const MORE_SECTION: { title: string; items: NavItem[] } = {
   title: 'More',
-  items: [{ href: '/atelier', icon: Box, label: 'The Atelier', desc: '3D headquarters view' }],
+  items: [{ href: '/golem', icon: Box, label: 'The Room', desc: 'Golem HQ 3D workspace — real agent activity' }],
 }
 
 function NavLink({ item, isActive }: { item: NavItem; isActive: boolean }) {

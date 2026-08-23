@@ -1,0 +1,21 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true
+  },
+  "include": [
+    "src/components/golem/room/**/*.ts",
+    "src/components/golem/room/**/*.tsx",
+    "src/app/golem/**/*.tsx",
+    "src/app/api/golem-hq/**/*.ts",
+    "src/app/atelier/page.tsx",
+    "src/app/forge/page.tsx",
+    "src/components/left-sidebar.tsx",
+    "src/components/top-bar.tsx",
+    "src/lib/missions/agent-live-state.ts",
+    "src/lib/missions/store.ts",
+    "src/lib/missions/types.ts",
+    "src/lib/missions/agent-chat.ts",
+    "src/lib/missions/functional-audit.ts"
+  ]
+}
