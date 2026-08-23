@@ -113,6 +113,7 @@ export function HeadAgent({ embedded = false }: { embedded?: boolean }) {
   const [goal, setGoal] = useState('')
   const [starting, setStarting] = useState(false)
   const [dispatching, setDispatching] = useState(false)
+  const [cancelling, setCancelling] = useState(false)
   const [error, setError] = useState<string | null>(null)
   // Set when start() is refused because another mission still holds the repo.
   // createMission allows one active mission per repo, so this is the only way
@@ -245,6 +246,29 @@ export function HeadAgent({ embedded = false }: { embedded?: boolean }) {
     }
   }, [mission])
 
+  // The adopted mission can be wedged (failed tasks, dead dispatch, stuck
+  // planning) with no visible way out — the only cancel path used to be the
+  // blockedBy banner after a NEW start was refused. This makes the release
+  // direct: cancel the mission you are looking at, releasing the repo.
+  const cancelMission = useCallback(async () => {
+    if (!mission) return
+    if (!window.confirm(`Cancel mission "${mission.repo}"? Its task branches stay on disk; the repo is released.`)) return
+    setCancelling(true); setError(null)
+    try {
+      const res = await fetch(`/api/missions/${mission.id}/cancel`, { method: 'POST' })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        setError(data.error ?? 'Could not cancel the mission.')
+        return
+      }
+      await refresh()
+    } catch {
+      setError('Network error cancelling the mission.')
+    } finally {
+      setCancelling(false)
+    }
+  }, [mission, refresh])
+
   const feed = events.map((e) => ({ e, text: describe(e) })).filter((x) => x.text)
 
   return (
@@ -309,18 +333,32 @@ export function HeadAgent({ embedded = false }: { embedded?: boolean }) {
                     <p className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground">task graph</p>
                     <StatusBadge label={mission.status} tone={MISSION_TONE[mission.status]} size="sm" />
                   </div>
-                  <button
-                    onClick={dispatch}
-                    disabled={dispatching || tasks.length === 0 || mission.status !== 'running'}
-                    title={
-                      mission.status === 'running'
-                        ? 'Hand the graph to the Scheduler — real builder CLIs, real checkout'
-                        : `Mission is "${mission.status}" — only a planned mission can be dispatched`
-                    }
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-primary/10 px-2.5 py-1.5 font-mono text-[11px] leading-4 text-primary shadow-sm ring-1 ring-primary/20 transition-colors hover:bg-primary/20 disabled:opacity-40"
-                  >
-                    {dispatching ? <Loader2 className="h-3 w-3 animate-spin" /> : <Play className="h-3 w-3" />} dispatch
-                  </button>
+                  <div className="flex items-center gap-2">
+                    <button
+                      onClick={() => void cancelMission()}
+                      disabled={cancelling || TERMINAL_MISSION_STATUSES.includes(mission.status)}
+                      title={
+                        TERMINAL_MISSION_STATUSES.includes(mission.status)
+                          ? `Mission is "${mission.status}" — nothing to cancel`
+                          : 'Cancel this mission — releases the repo so a new mission can start'
+                      }
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-destructive/10 px-2.5 py-1.5 font-mono text-[11px] leading-4 text-destructive shadow-sm ring-1 ring-destructive/25 transition-colors hover:bg-destructive/20 disabled:opacity-40"
+                    >
+                      {cancelling ? <Loader2 className="h-3 w-3 animate-spin" /> : <XCircle className="h-3 w-3" />} cancel
+                    </button>
+                    <button
+                      onClick={dispatch}
+                      disabled={dispatching || tasks.length === 0 || mission.status !== 'running'}
+                      title={
+                        mission.status === 'running'
+                          ? 'Hand the graph to the Scheduler — real builder CLIs, real checkout'
+                          : `Mission is "${mission.status}" — only a planned mission can be dispatched`
+                      }
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-primary/10 px-2.5 py-1.5 font-mono text-[11px] leading-4 text-primary shadow-sm ring-1 ring-primary/20 transition-colors hover:bg-primary/20 disabled:opacity-40"
+                    >
+                      {dispatching ? <Loader2 className="h-3 w-3 animate-spin" /> : <Play className="h-3 w-3" />} dispatch
+                    </button>
+                  </div>
                 </div>
                 <p className="mb-3 font-mono text-[11px] leading-5 text-foreground/80">{mission.goal}</p>
                 <div className="flex flex-col gap-2">
