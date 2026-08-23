@@ -1,4 +1,4 @@
-import type { RoomDefinition, RoomRegistry, Position, Activity, ActivityConfig, Station, RoomEventType } from './types'
+import type { RoomDefinition, RoomRegistry, Position, Activity, ActivityConfig, Station, RoomEventType, VisualState } from './types'
 
 // ───────────────────────────────────────────────────────────────────
 // The Room — constants
@@ -72,22 +72,91 @@ export const COLORS = {
   shelfItem: '#42494f',
   posterFrame: '#2c3236',
   posterArt: '#16281e',
+
+  // Forge / ops zones
+  forgeRack: '#25292d',
+  forgeRackUnit: '#2e3438',
+  forgeLedAmber: '#c98a3d',
+  baseboard: '#1e2326',
+
+  // ── Material families (pass 2) ─────────────────────────────────
+  // Distinct treatments so surfaces read as different MATERIALS, not
+  // one gray blob: painted steel vs brushed aluminum vs warm wood vs
+  // matte plastic vs ceramic vs fabric. Metalness only pays off here
+  // because the scene carries a dim static IBL (<Environment> in
+  // scene.tsx) — bare metals would read black without it.
+  steelPainted: '#3d444a',    // desk legs, rack bodies — satin paint
+  aluminum: '#8f979e',        // monitor frames, tower, duct caps
+  aluDark: '#586066',         // cable spine, window frame, trims
+  walnut: '#57493a',          // primary desktop, sill — warm laminate
+  laminate: '#474e54',        // ops bench top — cooler, zone separation
+  plasticMatte: '#2b3135',    // keyboard, power strip, headset
+  ceramic: '#bcc2c7',         // mug, cups — small bright accents
+  seamDark: '#1d2225',        // floor tile grooves
+  panelFabric: '#2e373b',     // acoustic wall panels
+  noteAmber: '#c9a86a',       // whiteboard sticky notes (matte, not neon)
+  noteBlue: '#7fa3b8',
+  noteGreen: '#8fae7f',
+  noteRose: '#b88a7a',
+
+  // Atmosphere
+  dustColor: '#b9c6cf',       // neutral motes — NOT green sparkles
+  shaftColor: '#7fb0dd',      // window light-shaft tint
 } as const
 
 /** Room dimensions in world units. */
 export const ROOM_DIMS = {
-  width: 12,
-  depth: 10,
-  height: 5,
+  width: 13,
+  depth: 9,
+  height: 4.6,
   wallThickness: 0.2,
 } as const
 
-/** Camera defaults — third-person isometric, framed on the workstation. */
+/**
+ * Zone layout — the room is organized as an AI operations HQ with six
+ * purposeful zones instead of scattered props:
+ *
+ *   BACK WALL   primary workstation (the anchor) + poster
+ *   LEFT WALL   mission planning (whiteboard) + personal shelf
+ *   RIGHT WALL  forge racks (back corner) → ops bench under the window
+ *   FRONT LEFT  break/environment corner (coffee + plant)
+ *   CENTER      open circulation floor, rug under the workstation zone
+ *
+ * Furniture reads its transforms from here so geometry and the station
+ * definitions below can never drift apart.
+ */
+export const LAYOUT = {
+  desk: { position: [-1.4, 0, -3.45] as Position },
+  monitorArray: { position: [-1.4, 0, -3.95] as Position },
+  chair: { position: [-1.4, 0, -2.35] as Position },
+  whiteboard: { position: [-6.36, 0, -0.6] as Position, rotationY: Math.PI / 2 },
+  shelf: { position: [-5.85, 2.3, -3.2] as Position },
+  poster: { position: [3.4, 2.55, -4.36] as Position },
+  forgeRacks: { positions: [[6.0, 0, -3.55], [6.0, 0, -2.35]] as Position[], rotationY: -Math.PI / 2 },
+  opsBench: { position: [5.7, 0, 0.6] as Position, rotationY: -Math.PI / 2 },
+  opsChair: { position: [4.55, 0, 0.6] as Position, rotationY: Math.PI / 2 },
+  window: { position: [6.42, 2.5, 0.6] as Position, rotationY: -Math.PI / 2 },
+  coffeeMachine: { position: [-4.5, 0, 3.8] as Position, rotationY: Math.PI * 0.7 },
+  plant: { position: [-5.6, 0, 3.4] as Position },
+  rug: { position: [-1.4, 0.012, -2.3] as Position },
+
+  // Architectural layer (pass 2) — every light pool gets a visible SOURCE
+  // or architectural context so illumination never reads as sourceless.
+  pendant: { position: [-1.4, 0, -2.9] as Position },          // hero spot fixture over the desk
+  downlights: { positions: [[3.0, 0.8], [-4.2, 2.9]] as [number, number][] },
+  wallPanels: { x: -1.4, z: -4.37, count: 5, width: 0.52, gap: 0.16 } as const,
+  floorDuct: { from: [-1.4, -3.35] as [number, number], to: [-1.4, -1.1] as [number, number], width: 0.22 },
+  ventGrille: { position: [6.39, 3.55, 2.7] as Position },
+  conduit: { y: 3.9, zFrom: -3.5, zTo: -2.15 },
+  clock: { position: [-4.6, 2.95, -4.37] as Position },
+} as const
+
+/** Camera defaults — third-person view framed on the primary workstation. */
 export const CAMERA_DEFAULTS = {
-  position: [6.2, 4.6, 6.6] as Position,
-  target: [0, 1.1, -0.6] as Position,
+  position: [6.0, 4.2, 5.4] as Position,
+  target: [-1.0, 1.1, -1.8] as Position,
   minDistance: 3,
-  maxDistance: 13,
+  maxDistance: 12.5,
   maxPolarAngle: Math.PI / 2.1,
   minPolarAngle: Math.PI / 6,
   /** Lerp factor for smooth camera transitions. */
@@ -174,6 +243,31 @@ export const VISOR_COLORS: Record<Activity, string> = {
   error: '#ff9a3d',
 }
 
+// ── Character visual-state lights (pass 3) ─────────────────────────
+// Keyed by VisualState (types.ts) — the interpreted side of the
+// workspace pipeline. Restraint rules: one hue family per state, low
+// amplitude modulation, no strobing. The back-core LED mirrors these
+// dimmed; success/error get time-envelope treatment in character.tsx.
+
+export type StateLightSpec = {
+  /** Emissive color the visor + chest stripe settle on. */
+  color: string
+  /** Base emissive intensity of the visor. */
+  intensity: number
+}
+
+export const STATE_LIGHTS: Record<VisualState, StateLightSpec> = {
+  idle: { color: VISOR_COLORS.idle, intensity: 0.75 },
+  thinking: { color: VISOR_COLORS.thinking, intensity: 0.9 },
+  planning: { color: VISOR_COLORS.thinking, intensity: 0.95 },
+  coding: { color: VISOR_COLORS.typing, intensity: 0.9 },
+  running: { color: VISOR_COLORS.inspecting, intensity: 1.05 },
+  waiting: { color: VISOR_COLORS.waiting, intensity: 0.5 },
+  success: { color: '#54e88a', intensity: 1.7 }, // flare decays via envelope
+  error: { color: VISOR_COLORS.error, intensity: 0.9 },
+  walking: { color: VISOR_COLORS.walking, intensity: 0.7 },
+}
+
 /** Maps room events to activities. */
 export const EVENT_ACTIVITY_MAP: Record<string, { activity: Activity; station?: string }> = {
   'drive.editing': { activity: 'typing', station: 'desk' },
@@ -187,6 +281,9 @@ export const EVENT_ACTIVITY_MAP: Record<string, { activity: Activity; station?: 
   'lab.evolving': { activity: 'thinking', station: 'whiteboard' },
   'memory.storing': { activity: 'celebrating', station: 'desk' },
   'system.idle': { activity: 'idle', station: 'desk' },
+  // Approval gates and other "waiting on Henry" states — the worker stays
+  // put at the desk and visibly waits rather than wandering.
+  'system.waiting': { activity: 'waiting', station: 'desk' },
   'drive.error': { activity: 'error', station: 'desk' },
   'cruise.error': { activity: 'error', station: 'desk' },
   'system.error': { activity: 'error', station: 'desk' },
@@ -195,13 +292,20 @@ export const EVENT_ACTIVITY_MAP: Record<string, { activity: Activity; station?: 
 /**
  * Maps an opening surface ("See Golem" entry points) to the event dispatched
  * on arrival — working if the surface had an active run, idle otherwise.
- * Keys match the `from` query param on /room.
+ * Keys match the `from` query param on /room. The workspace keys mirror the
+ * navigation layer's destinations (see navigation.ts): every surface the
+ * Atelier links OUT to can hand context back IN via /atelier?from=<key>.
  */
 export const SURFACE_ENTRY_EVENTS: Record<string, { working: RoomEventType; idle: RoomEventType }> = {
   drive: { working: 'drive.editing', idle: 'drive.idle' },
   cruise: { working: 'cruise.scanning', idle: 'system.idle' },
   learn: { working: 'lab.evolving', idle: 'system.idle' },
   chat: { working: 'chat.responding', idle: 'system.idle' },
+  // Unified-workspace destinations (all /forge?tab=… routes):
+  forge: { working: 'drive.editing', idle: 'drive.idle' },
+  command: { working: 'drive.testing', idle: 'drive.idle' },
+  missions: { working: 'cruise.scanning', idle: 'system.idle' },
+  agency: { working: 'drive.planning', idle: 'system.idle' },
 }
 
 /** Idle behavior timing (seconds for each state before cycling). */
@@ -246,42 +350,58 @@ export const STATIONS: Station[] = [
   {
     id: 'desk',
     label: 'Desk',
-    position: [0, 0, -1.5],
+    position: [-1.4, 0, -3.45],
     rotationY: 0,
     activities: ['typing', 'waiting', 'celebrating', 'idle'],
-    standPosition: [0, 0, -0.2],
+    standPosition: [-1.4, 0, -2.35],
   },
   {
     id: 'monitor',
     label: 'Monitor',
-    position: [0, 1.1, -2.3],
+    position: [-1.4, 2.0, -3.95],
     rotationY: 0,
     activities: ['inspecting', 'lookingAround'],
-    standPosition: [0, 0, -0.8],
+    standPosition: [-2.9, 0, -2.9],
   },
   {
     id: 'whiteboard',
     label: 'Whiteboard',
-    position: [-3.5, 0, -3.5],
-    rotationY: Math.PI / 4,
+    position: [-6.3, 0, -0.6],
+    rotationY: Math.PI / 2,
     activities: ['thinking', 'lookingAround'],
-    standPosition: [-2.5, 0, -2.8],
+    standPosition: [-5.1, 0, -0.6],
   },
   {
     id: 'coffee',
     label: 'Coffee Machine',
-    position: [4, 0, -3],
-    rotationY: -Math.PI / 3,
+    position: [-4.5, 0, 3.8],
+    rotationY: Math.PI * 0.7,
     activities: ['waiting', 'lookingAround'],
-    standPosition: [3.2, 0, -2.3],
+    standPosition: [-3.6, 0, 3.1],
   },
   {
     id: 'window',
     label: 'Window',
-    position: [5.5, 2, 0],
+    position: [6.4, 2, 0.6],
     rotationY: -Math.PI / 2,
     activities: ['thinking', 'lookingAround', 'idle'],
-    standPosition: [4.5, 0, 0],
+    standPosition: [4.6, 0, 2.2],
+  },
+  {
+    id: 'forge',
+    label: 'Forge Racks',
+    position: [6.0, 0, -2.95],
+    rotationY: -Math.PI / 2,
+    activities: ['inspecting', 'lookingAround', 'typing'],
+    standPosition: [4.8, 0, -2.95],
+  },
+  {
+    id: 'ops',
+    label: 'Agent Ops',
+    position: [5.7, 0, 0.6],
+    rotationY: -Math.PI / 2,
+    activities: ['typing', 'lookingAround', 'waiting'],
+    standPosition: [4.55, 0, 0.6],
   },
 ]
 
@@ -290,32 +410,46 @@ export const STATIONS: Station[] = [
 /** The office room — the first and currently only room. */
 export const OFFICE_ROOM: RoomDefinition = {
   id: 'office',
-  name: 'Golem Headquarters',
-  description: 'The main office where Golem works',
+  name: 'Golem HQ — Atelier',
+  description: 'AI operations floor',
   cameraInitial: CAMERA_DEFAULTS.position,
   cameraTarget: CAMERA_DEFAULTS.target,
   focusTargets: [
     {
       id: 'main-desk',
       label: 'Main Desk',
-      position: [0, 1.2, -1],
-      distance: 5,
+      position: [-1.4, 1.35, -3.1],
+      distance: 4.6,
     },
     {
       id: 'monitor',
-      label: 'Monitor',
-      position: [0, 1.5, -2],
-      distance: 3,
+      label: 'Monitor Array',
+      position: [-1.4, 2.0, -3.9],
+      distance: 3.2,
     },
     {
       id: 'whiteboard',
-      label: 'Whiteboard',
-      position: [-3.5, 1.5, -3.5],
-      distance: 4,
+      label: 'Mission Board',
+      position: [-5.9, 1.7, -0.6],
+      distance: 3.8,
+    },
+    {
+      id: 'forge',
+      label: 'Forge Racks',
+      position: [5.6, 1.4, -2.95],
+      distance: 3.8,
+    },
+    {
+      id: 'ops',
+      label: 'Agent Ops',
+      position: [5.3, 1.3, 0.6],
+      distance: 3.4,
     },
   ],
-  characterSpawn: [0, 0, -0.2],
-  ambientIntensity: 0.7,
+  characterSpawn: [-1.4, 0, -2.3],
+  // Base fill only — pass 2 pushes illumination into layered pools
+  // (lighting.tsx), so the flat ambient floor sits lower than before.
+  ambientIntensity: 0.5,
   accentColor: COLORS.primary,
   stations: STATIONS,
 }
@@ -344,7 +478,6 @@ export const ANIM = {
   // Transition
   transitionSpeed: 3, // higher = faster blend
   // Environment
-  dustParticleCount: 40,
   dustMaxHeight: 3.5,
   dustDriftSpeed: 0.3,
   dustDriftAmplitude: 0.4,
@@ -356,4 +489,14 @@ export const ANIM = {
   monitorFlickerDuration: 0.1,
   windowLightIntensity: 0.55,
   windowLightColor: '#5a8ec4',
+  // Character pass-3 timing
+  typingBurstCycle: 0.13,     // coding types in slow bursts, not a machine gun
+  runningBobSpeed: 2.4,       // standing "engaged" bob while monitoring runs
+  statusBlinkHz: 1.2,         // back-core LED blink rate during error
+  successFlashDecay: 0.9,     // exp decay constant of the success flare
+  // Environment atmosphere (pass 2)
+  dustParticleCount: 48,
+  dustSizeMin: 0.008,
+  dustSizeMax: 0.028,
+  shaftPeakOpacity: 0.05,
 } as const

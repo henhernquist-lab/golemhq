@@ -1,7 +1,7 @@
 import { useMemo, useRef } from 'react'
 import { useFrame } from '@react-three/fiber'
 import * as THREE from 'three'
-import type { PointLight, DirectionalLight } from 'three'
+import type { PointLight, DirectionalLight, SpotLight } from 'three'
 import { COLORS, ANIM } from './constants'
 import type { RoomDefinition } from './types'
 
@@ -10,141 +10,196 @@ interface LightingProps {
 }
 
 /**
- * Premium lighting rig — hemisphere + ambient base, warm directional key,
- * a dedicated spot on the worker (the focal point), green accent light,
- * monitor glow that actually illuminates the desk, and window daylight.
+ * Lighting — a layered rig, not a brightness dial (visual pass 2).
  *
- * Point/spot intensities are in physical units (three r155+ candela with
- * distance² decay) — single-digit values are candle-dim, which is why the
- * original rig read as near-black. Don't "tidy" these down.
+ * Every layer has a job; pools are DISTINCT so the room has depth.
+ * The layers, in draw order of importance:
  *
- * Subtle intensity drift on the accent and monitor lights keeps the
- * room feeling alive without being distracting.
+ *   L0 ambient fill      hemisphere + low ambient — safety net only,
+ *                        never the thing that makes the room readable
+ *   L1 environment key   warm directional standing in for ceiling bounce,
+ *                        whole-room shadow grounding (2048 map)
+ *   L2 workstation key   THE hero pool: warm pendant spot over the main
+ *                        desk (1024 map) — the brightest single pool
+ *   L3 monitor emissive  cool blue spill from the command array
+ *   L4 Golem accent      restrained green around the worker + under-desk
+ *                        LED wash paired with furniture.tsx's emissive strip
+ *   L5 station lights    forge (teal), ops bench (cool white), mission board
+ *                        (neutral wash), break corner (warm amber)
+ *   L6 rim/environment   cool directional edge light from the quadrant
+ *                        opposite the default camera + window daylight spill
+ *   L7 circulation fill  one broad soft overhead point so mid-floor is not
+ *                        dead; visually sourced by the ceiling downlight discs
+ *
+ * Point/spot intensities are physical units (three r155+ candela with
+ * distance² decay). Shadow budget: exactly TWO casters (L1 2048², L2 1024²)
+ * — everything else is shadow-free by design. Total dynamic lights: 14
+ * (+ the desk lamp's local point in furniture.tsx), all points/spots
+ * distance-limited. Don't add casual lights; re-balance instead.
  */
 export function Lighting({ room }: LightingProps) {
   const accentRef = useRef<PointLight>(null)
   const monitorRef = useRef<PointLight>(null)
   const keyRef = useRef<DirectionalLight>(null)
+  const heroRef = useRef<SpotLight>(null)
 
-  // Spotlight target — aimed at the worker's seat at the desk
-  const spotTarget = useMemo(() => {
+  // Hero spot target — desk surface under the monitor array
+  const heroTarget = useMemo(() => {
     const obj = new THREE.Object3D()
-    obj.position.set(0, 1.0, -0.4)
+    obj.position.set(-1.4, 1.0, -3.3)
     return obj
   }, [])
 
   useFrame((state) => {
     const t = state.clock.elapsedTime
+    // Accent breathes slowly — alive, not strobing
     if (accentRef.current) {
-      accentRef.current.intensity = 18 + Math.sin(t * 0.5) * 2
+      accentRef.current.intensity = 16 + Math.sin(t * 0.5) * 2
     }
+    // Monitor glow pulses with the screens' own cycle
     if (monitorRef.current) {
-      monitorRef.current.intensity = 11 + Math.sin(t * ANIM.monitorPulseSpeed) * 2.0
+      monitorRef.current.intensity = 10 + Math.sin(t * ANIM.monitorPulseSpeed) * 1.8
     }
-    // Very subtle key light drift — simulates time of day shift
+    // Very subtle key drift — time-of-day suggestion
     if (keyRef.current) {
       keyRef.current.position.x = 6 + Math.sin(t * 0.02) * 0.5
+    }
+    // Hero pool flickers a hair — filament realism, ±3%
+    if (heroRef.current) {
+      heroRef.current.intensity = 85 + Math.sin(t * 7.3) * 1.2 + Math.sin(t * 1.1) * 1.8
     }
   })
 
   return (
     <>
+      {/* ── L0 · ambient fill ─────────────────────────────────── */}
       {/* Hemisphere — sky/ground bounce so vertical surfaces never go black */}
-      <hemisphereLight
-        args={['#a8bccb', '#3d4a42']}
-        intensity={0.8}
-      />
-
-      {/* Ambient base — soft fill so no area is pitch black */}
+      <hemisphereLight args={['#b0c2d1', '#2e3833']} intensity={0.55} />
+      {/* Ambient base — deliberately LOW: pools carry the room now */}
       <ambientLight intensity={room.ambientIntensity} color={COLORS.ambientColor} />
 
-      {/* Key directional light — warm, from upper right, casts primary shadows */}
+      {/* ── L1 · environment key (whole-room shadow grounding) ── */}
       <directionalLight
         ref={keyRef}
         position={[6, 10, 4]}
-        intensity={1.7}
+        intensity={1.45}
         color={COLORS.directionalColor}
-        castShadow
-        shadow-mapSize-width={4096}
-        shadow-mapSize-height={4096}
-        shadow-camera-far={30}
-        shadow-camera-left={-10}
-        shadow-camera-right={10}
-        shadow-camera-top={10}
-        shadow-camera-bottom={-10}
-        shadow-bias={-0.0002}
-        shadow-normalBias={0.02}
-        shadow-radius={5}
-      />
-
-      {/* Fill light — cool, from upper left, softer to fill shadow areas */}
-      <directionalLight
-        position={[-5, 6, -3]}
-        intensity={0.45}
-        color={COLORS.monitorLightColor}
-      />
-
-      {/* Character key spot — the worker is the focal point of the scene */}
-      <primitive object={spotTarget} />
-      <spotLight
-        position={[2.2, 4.6, 2.4]}
-        target={spotTarget}
-        angle={0.6}
-        penumbra={0.85}
-        intensity={75}
-        distance={12}
-        color="#fdf3e3"
         castShadow
         shadow-mapSize-width={2048}
         shadow-mapSize-height={2048}
+        shadow-camera-far={30}
+        shadow-camera-left={-9}
+        shadow-camera-right={9}
+        shadow-camera-top={9}
+        shadow-camera-bottom={-7}
         shadow-bias={-0.0002}
         shadow-normalBias={0.02}
       />
 
-      {/* Accent point light — Golem green, near the desk, subtle pulse */}
-      <pointLight
-        ref={accentRef}
-        position={[0, 2.8, 0.6]}
-        intensity={18}
-        distance={10}
-        color={COLORS.accentLightColor}
+      {/* ── L2 · workstation key — the hero pool ──────────────── */}
+      {/* Pendant spot directly above the desk front (fixture geometry in
+          furniture.tsx hangs from the ceiling at this exact XZ) */}
+      <primitive object={heroTarget} />
+      <spotLight
+        ref={heroRef}
+        position={[-1.4, 3.42, -2.9]}
+        target={heroTarget}
+        angle={0.62}
+        penumbra={0.65}
+        intensity={85}
+        distance={9}
+        color="#ffdcae"
+        castShadow
+        shadow-mapSize-width={1024}
+        shadow-mapSize-height={1024}
+        shadow-camera-near={0.5}
+        shadow-camera-far={9}
+        shadow-bias={-0.0003}
+        shadow-normalBias={0.02}
       />
 
-      {/* Under-desk LED wash — paired with the emissive LED strip on the
-          desk underside (furniture.tsx), so the green floor pool visibly
-          comes FROM somewhere instead of reading as a sourceless blob */}
-      <pointLight
-        position={[0, 0.55, -1.5]}
-        intensity={6}
-        distance={4.5}
-        color={COLORS.accentLightColor}
-      />
-
-      {/* Monitor glow light — cool blue, illuminates the desk and worker */}
+      {/* ── L3 · monitor emissive spill ────────────────────────── */}
       <pointLight
         ref={monitorRef}
-        position={[0, 1.8, -1.9]}
-        intensity={11}
-        distance={6}
+        position={[-1.4, 1.95, -3.35]}
+        intensity={10}
+        distance={5.5}
         color={COLORS.monitorLightColor}
       />
 
-      {/* Window light — cool daylight from the right wall */}
+      {/* ── L4 · Golem accent ──────────────────────────────────── */}
+      {/* Green over the worker zone — the brand reads as an ACCENT layer */}
       <pointLight
-        position={[5.2, 2.5, 0]}
-        intensity={9}
+        ref={accentRef}
+        position={[-1.2, 2.6, -1.0]}
+        intensity={16}
         distance={9}
+        color={COLORS.accentLightColor}
+      />
+      {/* Under-desk LED wash — paired with the emissive strip on the desk
+          underside, so the green floor pool visibly comes FROM something */}
+      <pointLight
+        position={[-1.4, 0.45, -2.5]}
+        intensity={6}
+        distance={4}
+        color={COLORS.accentLightColor}
+      />
+
+      {/* ── L5 · secondary station lights ──────────────────────── */}
+      {/* Forge zone — teal-green pool over the racks */}
+      <pointLight
+        position={[4.9, 2.5, -2.9]}
+        intensity={8}
+        distance={6}
+        color={COLORS.accentLightColor}
+      />
+      {/* Ops bench — cooler white, clearly NOT the hero pool's warmth */}
+      <pointLight
+        position={[4.7, 2.25, 0.6]}
+        intensity={6}
+        distance={5}
+        color="#dceaf5"
+      />
+      {/* Mission board wash — neutral so kanban items stay legible */}
+      <pointLight
+        position={[-4.9, 3.3, -0.6]}
+        intensity={6}
+        distance={5}
+        color="#e6edf2"
+      />
+      {/* Break corner — warm amber, pairs with the downlight disc above */}
+      <pointLight
+        position={[-4.3, 3.6, 3.4]}
+        intensity={5}
+        distance={4.5}
+        color="#ffd2a0"
+      />
+
+      {/* ── L6 · rim / environment ─────────────────────────────── */}
+      {/* Cool rim from the quadrant opposite the default camera — edges
+          subjects against their backdrop instead of melting into walls */}
+      <directionalLight
+        position={[-7, 6, 6]}
+        intensity={0.5}
+        color="#7fa3c8"
+      />
+      {/* Window daylight spill onto the ops zone */}
+      <pointLight
+        position={[5.3, 2.5, 0.6]}
+        intensity={7}
+        distance={8}
         color={ANIM.windowLightColor}
       />
 
-      {/* Desk lamp light — warm glow from the desk area.
-          The lamp itself also has a point light in furniture.tsx,
-          but this one is a softer ambient fill. */}
+      {/* ── L7 · circulation fill ──────────────────────────────── */}
+      {/* One broad soft overhead point — sourced visually by the two
+          downlight discs in furniture.tsx. Keeps mid-floor from dying
+          without flattening the pools. */}
       <pointLight
-        position={[-1.2, 1.5, -0.8]}
-        intensity={2.5}
-        distance={3.5}
-        color={COLORS.lampLightColor}
+        position={[0.6, 4.15, 0.9]}
+        intensity={7}
+        distance={11}
+        color="#cfd8de"
       />
     </>
   )
