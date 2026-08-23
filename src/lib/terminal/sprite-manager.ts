@@ -629,12 +629,17 @@ function reap() {
     }
     const idle = now - session.lastWriteAt
     if (session.dataListeners.size === 0 && idle > 30 * 60 * 1000) {
-      try {
-        session.ws?.close()
-      } catch {
-        /* ignore */
-      }
-      sessions.delete(id)
+      // Complete the remote kill, not just the local drop. Closing the WS
+      // alone leaves the Sprites-side bash running forever (TTY sessions
+      // survive WS disconnect by design, max_run_after_disconnect=0) and the
+      // durable row with exited=false, so a later resolveSession could rehydrate
+      // and reattach to the very session the reaper thought it cleaned — the
+      // leaked-sessions pattern this reaper exists to close. killSession does
+      // the kill POST + store cleanup; firing it here mirrors pty-manager's
+      // reaper, which calls session.pty.kill().
+      void killSession(id).catch(() => {
+        /* best-effort — the map entry is dropped either way */
+      })
     }
   }
 }
