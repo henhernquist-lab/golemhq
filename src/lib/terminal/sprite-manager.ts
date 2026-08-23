@@ -624,7 +624,11 @@ function reap() {
   const now = Date.now()
   for (const [id, session] of sessions) {
     if (session.exited) {
+      // The session has already told us it exited (markExited set the durable
+      // row's exited=true) but nothing ever deletes that row — so exited rows
+      // accumulate forever. Drop the in-memory entry AND the durable row here.
       sessions.delete(id)
+      void deleteStoredSession(id)
       continue
     }
     const idle = now - session.lastWriteAt
