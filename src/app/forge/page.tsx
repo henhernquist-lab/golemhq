@@ -1,5 +1,6 @@
 'use client'
 
+import dynamic from 'next/dynamic'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useSession } from 'next-auth/react'
 import { useRouter, useSearchParams } from 'next/navigation'
@@ -8,7 +9,7 @@ import Link from 'next/link'
 import {
   ArrowLeft, ChevronDown, ChevronRight, Check, X, Send, Loader2,
   GitBranch, Folder, File, Lock, Sliders, Zap, TerminalSquare, Eye, Play,
-  Swords, FileText, Pencil, Brain, Globe, Plus, MessageSquare, ListTree, Network, Rocket,
+  Swords, FileText, Pencil, Brain, Globe, Plus, MessageSquare, ListTree, Network, Rocket, Box,
 } from 'lucide-react'
 import { HeadAgent } from '@/components/missions/head-agent'
 import { MissionsWorkspace } from '@/components/missions/missions-workspace'
@@ -28,14 +29,22 @@ import type { RoutingDecision } from '@/lib/router/types'
 
 // ─── Tabs ───────────────────────────────────────────────────
 
-type PrimaryTab = 'command' | 'forge' | 'missions' | 'agency'
+type PrimaryTab = 'command' | 'forge' | 'missions' | 'agency' | 'golem-hq'
 type WorkspaceMode = 'chat' | 'command'
+
+// The Room (Golem HQ 3D workspace) — lazy-loaded, SSR disabled, matching
+// its standalone /golem route's loading pattern. One character per real
+// Golem agent, driven by real mission_events (see /api/golem-hq).
+const GolemRoom = dynamic(() => import('@/components/golem/room').then((m) => m.Room), {
+  ssr: false,
+})
 
 const PRIMARY_TABS: readonly TabStripItem<PrimaryTab>[] = [
   { id: 'command', label: 'Command', icon: Rocket, title: 'Describe what you want built — it becomes a real mission and runs the pipeline' },
   { id: 'forge', label: 'Forge', icon: Swords },
   { id: 'missions', label: 'Missions', icon: ListTree, title: 'The real mission spine — missions, task graph, agent roster' },
   { id: 'agency', label: 'Agency', icon: Network, title: 'Org chart, pause/resume, real functional audits' },
+  { id: 'golem-hq', label: 'The Room', icon: Box, title: 'Golem HQ 3D workspace — real per-agent activity' },
 ]
 
 const WORKSPACE_TABS: readonly TabStripItem<WorkspaceMode>[] = [
@@ -356,12 +365,23 @@ export default function AgentPage() {
       // tab: ?tab=command was silently ignored and the tab never survived a
       // reload, so a mission in flight was one refresh away from invisible.
       const fromQuery = searchParams.get('tab')
-      if (fromQuery === 'command' || fromQuery === 'missions' || fromQuery === 'agency' || fromQuery === 'forge') {
+      if (
+        fromQuery === 'command' ||
+        fromQuery === 'missions' ||
+        fromQuery === 'agency' ||
+        fromQuery === 'golem-hq' ||
+        fromQuery === 'forge'
+      ) {
         return fromQuery
       }
       if (typeof window === 'undefined') return 'forge'
       const saved = localStorage.getItem('golem.workspace.tab')
-      return saved === 'command' || saved === 'missions' || saved === 'agency' ? saved : 'forge'
+      return saved === 'command' ||
+        saved === 'missions' ||
+        saved === 'agency' ||
+        saved === 'golem-hq'
+        ? saved
+        : 'forge'
     },
   )
   useEffect(() => {
@@ -1142,11 +1162,11 @@ USER REQUEST: ${userText}`
         <TabStrip items={WORKSPACE_TABS} active={workspaceMode} onSelect={setWorkspaceMode} size="sub" />
 
         <div className="ml-auto flex items-center gap-3">
-          {/* See Golem — opens The Atelier with this surface's live context:
-              whether a run is going */}
+          {/* See Golem — opens The Room (Golem HQ 3D workspace) with the real
+              per-agent live state from mission_events. */}
           <Link
-            href={`/room?from=drive&state=${running ? 'working' : 'idle'}`}
-            title="Watch Golem work in The Atelier"
+            href="/golem"
+            title="Watch Golem's agents work in The Room"
             className="flex items-center gap-1 font-mono text-[10px] text-muted-foreground transition-colors hover:text-primary"
           >
             <Eye className="h-3 w-3" /> See Golem
@@ -1873,6 +1893,14 @@ USER REQUEST: ${userText}`
       {/* Agency tab: org chart / roster / real functional audits (Batch 8.5). */}
       <div className={`min-h-0 flex-1 overflow-y-auto ${primaryTab === 'agency' ? '' : 'hidden'}`}>
         <AgencyWorkspace embedded />
+      </div>
+
+      {/* The Room tab: Golem HQ 3D workspace — one character per real agent,
+          driven by real mission_events. Stays mounted (CSS-hidden) like every
+          other panel so its live state survives a tab switch; dynamic + ssr:false
+          keeps Three.js out of the server bundle and off the initial paint. */}
+      <div className={`min-h-0 flex-1 ${primaryTab === 'golem-hq' ? '' : 'hidden'}`}>
+        <GolemRoom />
       </div>
     </WorkspaceShell>
   )
