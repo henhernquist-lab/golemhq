@@ -8,16 +8,24 @@
  * mission_events stream is the progress record, which is what the dashboard
  * already reads.
  *
- * Refuses outright on Vercel. Builders are CLI processes (claude, gemini,
- * opencode, hermes) that do not exist in the serverless bundle, so dispatching
- * there would mark tasks running and then fail every one of them for the wrong
- * reason. Saying so is more useful than a mission full of misleading failures.
+ * Refuses where the host cannot actually run builders, and — this is the part
+ * that was missing — RECORDS the refusal as a mission_event before returning.
+ * The old version answered 501 and wrote nothing, so the only trace of "this
+ * host cannot dispatch" was a string in React state. A reload cleared it and
+ * the mission was left at `running` with a full graph of pending tasks and an
+ * event feed ending at "planning → running": indistinguishable from a mission
+ * that simply had not been dispatched yet. That is the silent-nothing.
+ *
+ * The refusal condition itself moved to dispatch-capability.ts, which asks the
+ * Scheduler's own gate rather than testing process.env.VERCEL — see that file
+ * for why the serverless test was the wrong reason for the right refusal.
  */
 
 import { requireHenryOwner } from '@/lib/auth-owner'
 import { readRequestJson } from '@/lib/request-json'
 import { getMission, listEvents, listTasks, recordEvent, updateMissionStatus } from '@/lib/missions/store'
 import { scheduleTasks } from '@/lib/missions/scheduler'
+import { dispatchCapability } from '@/lib/missions/dispatch-capability'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -33,20 +41,9 @@ export async function POST(req: Request, ctx: RouteCtx) {
 
   const { id } = await ctx.params
 
-  if (process.env.VERCEL) {
-    return Response.json(
-      {
-        error:
-          'Builders run as local CLI processes and are not installed in the serverless runtime. ' +
-          'Dispatch from the Codespace (or a Sprite-backed host), not from the Vercel deployment.',
-        kind: 'no_builder_backend',
-      },
-      { status: 501 },
-    )
-  }
-
   const mission = await getMission(id)
   if (!mission) return Response.json({ error: 'Mission not found' }, { status: 404 })
+
   if (mission.status !== 'running') {
     return Response.json(
       { error: `Mission is "${mission.status}" — only a planned (running) mission can be dispatched.` },
@@ -54,9 +51,41 @@ export async function POST(req: Request, ctx: RouteCtx) {
     )
   }
 
+  // Host capability is checked after the mission's own status, so a stale or
+  // finished mission is refused on its own terms and does not leave a
+  // "this host cannot dispatch" event that was never really about the host.
+  // A blocked dispatch that leaves no event at all is the bug this route was
+  // carrying: the 501 lived only in the caller's memory.
+  const capability = await dispatchCapability()
+  if (!capability.canDispatch) {
+    const blocker = capability.blocker
+    await recordEvent(id, 'mission.dispatch_blocked', {
+      host: capability.host,
+      serverless: capability.serverless,
+      code: blocker?.code ?? 'unknown',
+      reason: blocker?.message ?? 'this host cannot dispatch',
+      remedy: blocker?.remedy ?? [],
+      knownHosts: capability.knownHosts.map((h) => ({
+        host: h.host,
+        builders: h.builders,
+        lastDetectedAt: h.lastDetectedAt,
+      })),
+    })
+    return Response.json(
+      {
+        error: blocker?.message ?? 'This host cannot dispatch.',
+        kind: blocker?.code ?? 'no_builder_backend',
+        capability,
+      },
+      { status: 501 },
+    )
+  }
   const body = await readRequestJson(req)
   const { maxTasks, maxConcurrent } = body as { maxTasks?: number; maxConcurrent?: number }
-  const cwd = process.env.GOLEM_REPO_ROOT?.trim() || process.cwd()
+  // Resolved by the capability probe so the path dispatch runs in is the same
+  // one the probe reported as verified — two independent resolutions could
+  // disagree and the UI would be describing a checkout nothing ran in.
+  const cwd = capability.repoRoot ?? process.cwd()
 
   // Fire and forget. Awaiting would exceed the request budget and the caller
   // would see a timeout while the run kept going — the events are the record.
@@ -118,8 +147,15 @@ export async function POST(req: Request, ctx: RouteCtx) {
   }).catch(async (err) => {
     // A throw here happens off-request, so without this the only trace would
     // be a server log nobody can read back.
-    await recordEvent(id, 'scheduler.run', {
-      dispatchError: err instanceof Error ? err.message : String(err),
+    //
+    // Its own event type, not `scheduler.run`. It used to reuse that one, and
+    // the feed renders `scheduler.run` as "run: N dispatched, N failed" from
+    // fields a thrown run never sets — so a Scheduler that died before doing
+    // anything printed "run: 0 dispatched, 0 failed", which reads as a quiet
+    // no-op rather than a crash. The payload carried `dispatchError` the whole
+    // time and nothing displayed it.
+    await recordEvent(id, 'scheduler.dispatch_failed', {
+      error: err instanceof Error ? err.message : String(err),
     }).catch(() => {})
   })
 

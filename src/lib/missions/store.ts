@@ -862,6 +862,15 @@ export interface AgentDetectionRecord {
   detectedHost: DetectionHost | null
 }
 
+/** One (agent, host) detection row from `agent_detections`. */
+export interface HostDetection {
+  agentId: string
+  host: DetectionHost
+  cliPath: string | null
+  cliVersion: string | null
+  detectedAt: string | null
+}
+
 const DETECTION_MIGRATION = 'supabase/migrations/20260807040000_agent_cli_detection.sql'
 
 /** "column ... does not exist" also matches isTableMissing, so check first. */
@@ -890,7 +899,60 @@ export async function recordDetection(
       .eq('id', r.agentId)
     if (error) failDetection('recordDetection', error)
   }
+
+  // Also record per-host, where a sweep on one host cannot erase another's.
+  // The legacy columns above are still written so nothing reading them
+  // regresses, but they can only ever describe the host that swept last —
+  // which is how detecting the Sprite made the Codespace look unprovisioned.
+  //
+  // Best-effort: a missing table means the migration is not applied yet, and
+  // that must not fail a detection sweep that otherwise succeeded.
+  const upserted = results.map((r) => ({
+    agent_id: r.agentId,
+    host,
+    cli_path: r.path,
+    cli_version: r.version,
+    detected_at: detectedAt,
+  }))
+  const { error: perHostError } = await supabase
+    .from('agent_detections')
+    .upsert(upserted, { onConflict: 'agent_id,host' })
+  if (perHostError && !isTableMissing(perHostError) && !/relation .* does not exist/i.test(perHostError.message ?? '')) {
+    console.error('[missions] recordDetection: per-host write failed:', perHostError.message)
+  }
+
   return results.length
+}
+
+/**
+ * One row per (agent, host) — what `agents.detected_host` could never hold.
+ *
+ * Returns null when 20260823020000_agent_detections_per_host.sql has not been
+ * applied, which callers must read as "no per-host data available", never as
+ * "no agent is installed anywhere". The difference matters: the second reading
+ * would make every host look unprovisioned the moment the table is missing.
+ */
+export async function listHostDetections(): Promise<HostDetection[] | null> {
+  const { data, error } = await supabase
+    .from('agent_detections')
+    .select('agent_id, host, cli_path, cli_version, detected_at')
+  if (error) {
+    if (isTableMissing(error) || /relation .* does not exist/i.test(error.message ?? '')) return null
+    failDetection('listHostDetections', error)
+  }
+  return ((data ?? []) as {
+    agent_id: string
+    host: DetectionHost
+    cli_path: string | null
+    cli_version: string | null
+    detected_at: string | null
+  }[]).map((r) => ({
+    agentId: r.agent_id,
+    host: r.host,
+    cliPath: r.cli_path,
+    cliVersion: r.cli_version,
+    detectedAt: r.detected_at,
+  }))
 }
 
 export async function getDetections(): Promise<Map<string, AgentDetectionRecord>> {

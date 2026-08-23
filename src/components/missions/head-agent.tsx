@@ -13,12 +13,13 @@
 // a task graph worth reading before real CLIs start editing a real checkout,
 // so the graph is shown and dispatch is a separate, deliberate press.
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { Loader2, Rocket, Send, AlertCircle, Play, XCircle } from 'lucide-react'
 
 import { ApprovalGate } from '@/components/missions/approval-gate'
 import { PlanGate } from '@/components/missions/plan-gate'
+import { DispatchGate, useDispatchCapability } from '@/components/missions/dispatch-gate'
 import { WorkspaceShell, WORKSPACE_CARD_CLASS, WORKSPACE_INSET_CLASS } from '@/components/workspace/workspace-shell'
 import { StatusBadge, type BadgeTone } from '@/components/workspace/status-badge'
 import type { Mission, Task, MissionEvent, TaskStatus, MissionStatus } from '@/lib/missions/types'
@@ -28,6 +29,31 @@ import { TERMINAL_MISSION_STATUSES } from '@/lib/missions/types'
 const DEFAULT_REPO = 'golemhq/enry.agent'
 
 const POLL_MS = 2500
+
+/**
+ * Event types that prove the Scheduler was actually reached — including the
+ * ones that prove it was reached and refused.
+ *
+ * A mission left `running` with every task `pending` and none of these is a
+ * mission that has never actually run. That state was unreadable: the feed
+ * ended at "planning → running" and the dispatch button looked live, so a
+ * mission blocked an hour ago was pixel-identical to one planned five seconds
+ * ago.
+ *
+ * `mission.dispatch_blocked` is deliberately NOT in this set. It records that
+ * dispatch was *refused*, which is proof the Scheduler was never reached — so
+ * counting it here would clear the banner on the strength of the very event
+ * that says the work never started. Worse, it would clear it on the capable
+ * host too: open the handoff link on the Codespace and the mission would look
+ * idle again, which is the silent-nothing rebuilt one layer up.
+ */
+const DISPATCH_ATTEMPTED = new Set([
+  'scheduler.wave_dispatched',
+  'scheduler.run',
+  'scheduler.dispatch_failed',
+  'scheduler.wave_starved',
+  'scheduler.worktree_failed',
+])
 
 const TASK_TONE: Record<TaskStatus, BadgeTone> = {
   pending: 'neutral',
@@ -81,23 +107,43 @@ function describe(event: MissionEvent): string | null {
     case 'scheduler.task_failed': return `${agent ?? 'builder'} failed: ${String(p.error ?? '').slice(0, 90)}`
     case 'task.validated': return `validators ${p.passed ? 'passed' : 'failed'}`
     case 'scheduler.run':
-      // The dispatch route records this same event type when scheduleTasks
-      // throws off-request; without this branch the error payload renders as
-      // "run: 0 dispatched, 0 failed" — a failure that reads as an empty
-      // success.
+      // Two independent fixes landed on this switch and both were right about
+      // different things. The dispatch route now records an off-request throw
+      // as `scheduler.dispatch_failed` (below), but mission_events rows written
+      // before that change still carry the error as `dispatchError` on a
+      // `scheduler.run`. Dropping this branch would make those historical rows
+      // render as "run: 0 dispatched, 0 failed" again — a failure that reads as
+      // an empty success, which is the exact bug both fixes were closing.
       if (typeof p.dispatchError === 'string') return `dispatch failed: ${p.dispatchError.slice(0, 90)}`
       return `run: ${p.dispatched ?? 0} dispatched, ${p.failed ?? 0} failed`
-    // Events recorded by the pipeline but previously invisible in the feed
-    // (describe returned null and the row was filtered out). Each of these is
-    // either a reason the mission stopped or a reaper acting — silence reads
-    // as "nothing is happening" in exactly the situations where it isn't.
+    // Every case below was recorded by the pipeline and rendered as nothing:
+    // `describe` returns null for an unknown type and the feed filters those
+    // rows out entirely, so a starved wave, a budget halt or a Scheduler that
+    // threw before doing anything left a feed that simply stopped. Silence read
+    // as "still working" in precisely the situations where nothing was.
+    case 'mission.dispatch_blocked':
+      return `DISPATCH BLOCKED on "${p.host}" — ${String(p.reason ?? '').slice(0, 110)}`
+    case 'scheduler.dispatch_failed':
+      return `DISPATCH FAILED: ${String(p.error ?? '').slice(0, 110)}`
     case 'budget_exceeded': return `budget halt: ${String(p.reason ?? 'cap breached').slice(0, 90)}`
-    case 'planner.rejected': return `planning rejected — ${String(p.reason ?? '').slice(0, 90)}`
-    case 'scheduler.wave_starved': return `starved — ${p.ready ?? '?'} ready task(s) queued behind held leases`
-    case 'scheduler.worktrees_reaped': return `reaped ${Array.isArray(p.taskIds) ? p.taskIds.length : 0} orphaned worktree(s)`
-    case 'coordinator.leases_reaped': return `reaped ${p.count ?? 0} expired lease(s)`
-    case 'coordinator.wave': return `wave: ${p.admitted ?? 0}/${p.ready ?? 0} admitted${p.starved ? ' · starved' : ''}`
-    case 'approval.branch_purged': return `purged rejected branch ${String(p.branch ?? '').replace('golem/task/', '')}`
+    case 'planner.rejected':
+      return `PLAN REJECTED: ${String(p.reason ?? p.error ?? '').slice(0, 110)}`
+    case 'scheduler.wave_starved':
+      return `wave starved — ${p.ready ?? 0} ready, ${p.heldByConflict ?? 0} held by another task's lease`
+    case 'coordinator.wave':
+      return `coordinator: ${p.admitted ?? 0} of ${p.ready ?? 0} ready admitted${
+        p.heldByConflict ? `, ${p.heldByConflict} held by file conflict` : ''
+      }`
+    case 'coordinator.leases_reaped': {
+      const n = Array.isArray(p.leases) ? p.leases.length : (p.count ?? 0)
+      return `reaped ${n} dead lease${n === 1 ? '' : 's'}`
+    }
+    case 'scheduler.worktrees_reaped': {
+      const ids = Array.isArray(p.taskIds) ? p.taskIds.length : 0
+      return `reaped ${ids} orphaned worktree${ids === 1 ? '' : 's'}`
+    }
+    case 'approval.branch_purged':
+      return `branch purged: ${String(p.branch ?? '').replace('golem/task/', '')}`
     case 'task.mcp': return `mcp: ${Array.isArray(p.granted) ? p.granted.length : 0} granted / ${Array.isArray(p.requested) ? p.requested.length : 0} requested`
     case 'task.instructions': return `${agent ?? 'builder'} briefed with ${p.chars ?? 0} chars of standing instructions`
     // The landing (Batch 10). Without these the feed went quiet exactly where
@@ -132,6 +178,7 @@ export function HeadAgent({ embedded = false }: { embedded?: boolean }) {
   // back to a usable front door.
   const [blockedBy, setBlockedBy] = useState<string | null>(null)
   const [mission, setMission] = useState<Mission | null>(null)
+  const { capability, probeError, reload: reloadCapability } = useDispatchCapability()
   const [tasks, setTasks] = useState<Task[]>([])
   const [events, setEvents] = useState<MissionEvent[]>([])
   const feedRef = useRef<HTMLDivElement>(null)
@@ -158,6 +205,24 @@ export function HeadAgent({ embedded = false }: { embedded?: boolean }) {
     let cancelled = false
     const adopt = async () => {
       try {
+        // A handoff link (?mission=<id>) names one mission explicitly. It is
+        // how a mission planned on a host that cannot dispatch gets picked up
+        // on one that can — the plan is only data, so the host that runs it
+        // does not have to be the host that planned it. Honoured before the
+        // repo's active mission so an explicit request always wins.
+        const requested = new URLSearchParams(window.location.search).get('mission')
+        if (requested) {
+          const one = await fetch(`/api/missions/${requested}`, { cache: 'no-store' })
+          if (one.ok) {
+            const detail = await one.json()
+            if (detail.mission && !cancelled) {
+              setMission(detail.mission)
+              setTasks(detail.tasks ?? [])
+              setEvents(detail.events ?? [])
+              return
+            }
+          }
+        }
         const res = await fetch(`/api/missions?repo=${encodeURIComponent(DEFAULT_REPO)}`, { cache: 'no-store' })
         if (!res.ok) return
         const data = await res.json()
@@ -261,13 +326,24 @@ export function HeadAgent({ embedded = false }: { embedded?: boolean }) {
         body: JSON.stringify({ maxTasks: 2, maxConcurrent: 1 }),
       })
       const data = await res.json()
-      if (!res.ok) setError(data.error ?? 'Dispatch failed.')
+      if (!res.ok) {
+        setError(data.error ?? 'Dispatch failed.')
+        // The refusal is already durable as a mission_event; re-reading the
+        // probe is what swaps the button for the blocked panel without a
+        // reload, so the next press cannot be made in ignorance.
+        if (res.status === 501) reloadCapability()
+        return
+      }
+      // 202 means accepted, not finished. Refresh immediately so the first
+      // scheduler event lands in the feed rather than up to a poll later —
+      // the gap used to look exactly like nothing happening.
+      void refresh()
     } catch {
       setError('Network error dispatching.')
     } finally {
       setDispatching(false)
     }
-  }, [mission])
+  }, [mission, refresh, reloadCapability])
 
   // The adopted mission can be wedged (failed tasks, dead dispatch, stuck
   // planning) with no visible way out — the only cancel path used to be the
@@ -293,6 +369,33 @@ export function HeadAgent({ embedded = false }: { embedded?: boolean }) {
   }, [mission, refresh])
 
   const feed = events.map((e) => ({ e, text: describe(e) })).filter((x) => x.text)
+
+  // Derived from the real event stream, not from a flag — a flag would have to
+  // be written by the very path that was failing to write anything.
+  const neverDispatched = useMemo(
+    () =>
+      !!mission &&
+      mission.status === 'running' &&
+      tasks.length > 0 &&
+      tasks.every((t) => t.status === 'pending') &&
+      !events.some((e) => DISPATCH_ATTEMPTED.has(e.type)),
+    [mission, tasks, events],
+  )
+
+  const lastBlocked = useMemo(() => {
+    for (let i = events.length - 1; i >= 0; i--) {
+      if (events[i].type === 'mission.dispatch_blocked') return events[i]
+    }
+    return null
+  }, [events])
+
+  // A mission blocked earlier, on a host that is not this one. This is the
+  // handoff actually working: the plan survived, and the host reading it now
+  // can run it.
+  const blockedElsewhere =
+    !!lastBlocked &&
+    !!capability?.canDispatch &&
+    lastBlocked.payload?.host !== capability.host
 
   return (
     <WorkspaceShell
@@ -341,6 +444,42 @@ export function HeadAgent({ embedded = false }: { embedded?: boolean }) {
         </div>
       )}
 
+      <DispatchGate
+        capability={capability}
+        probeError={probeError}
+        missionId={missionId}
+        onRetry={reloadCapability}
+      />
+
+      {/* A mission that was planned and never run. Persistent, because it is
+          derived from the stored event stream rather than from the memory of
+          the click that failed — which is the whole point: this survives the
+          reload that used to erase every trace of the refusal. */}
+      {neverDispatched && (
+        <div className="mb-4 flex items-start gap-2 rounded-lg bg-warning/10 px-3 py-2 shadow-sm ring-1 ring-warning/25">
+          <AlertCircle className="mt-0.5 h-3.5 w-3.5 flex-shrink-0 text-warning" />
+          <div className="flex-1 font-mono text-xs leading-5 text-warning">
+            Planned, never dispatched — all {tasks.length} tasks are still pending and nothing has been handed to the Scheduler.
+            {lastBlocked && (
+              <span className="mt-1 block text-[11px] leading-5 text-foreground/75">
+                Last attempt was blocked on host &quot;{String(lastBlocked.payload?.host ?? '?')}&quot;:{' '}
+                {String(lastBlocked.payload?.reason ?? 'no reason recorded')}
+              </span>
+            )}
+            {blockedElsewhere && (
+              <span className="mt-1 block text-[11px] leading-5 text-primary">
+                This host ({capability?.host}) can run it — press dispatch.
+              </span>
+            )}
+            {!lastBlocked && capability?.canDispatch && (
+              <span className="mt-1 block text-[11px] leading-5 text-foreground/75">
+                Press dispatch to hand the graph to the Scheduler.
+              </span>
+            )}
+          </div>
+        </div>
+      )}
+
       <AnimatePresence>
         {mission && (
           <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }}>
@@ -377,11 +516,18 @@ export function HeadAgent({ embedded = false }: { embedded?: boolean }) {
                     </button>
                     <button
                       onClick={dispatch}
-                      disabled={dispatching || tasks.length === 0 || mission.status !== 'running'}
+                      disabled={
+                        dispatching ||
+                        tasks.length === 0 ||
+                        mission.status !== 'running' ||
+                        capability?.canDispatch === false
+                      }
                       title={
-                        mission.status === 'running'
-                          ? 'Hand the graph to the Scheduler — real builder CLIs, real checkout'
-                          : `Mission is "${mission.status}" — approve the plan above before it can be dispatched`
+                        capability?.canDispatch === false
+                          ? `Host "${capability.host}" cannot dispatch — ${capability.blocker?.message ?? 'no builders here'}`
+                          : mission.status === 'running'
+                            ? `Hand the graph to the Scheduler on "${capability?.host ?? 'this host'}" — real builder CLIs, real checkout`
+                            : `Mission is "${mission.status}" — approve the plan above before it can be dispatched`
                       }
                       className="inline-flex items-center gap-1.5 rounded-lg bg-primary/10 px-2.5 py-1.5 font-mono text-[11px] leading-4 text-primary shadow-sm ring-1 ring-primary/20 transition-colors hover:bg-primary/20 disabled:opacity-40"
                     >
