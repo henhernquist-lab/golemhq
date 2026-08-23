@@ -29,9 +29,11 @@ type ChatLine =
 // ─── Model definitions ──────────────────────────────────────
 // Drive the picker from the central model registry so dead/unavailable models
 // never reappear here while the single source of truth stays current.
-import { MODEL_LIST } from '@/lib/nim'
+import { listModels } from '@/lib/nim'
 
-const MODELS = MODEL_LIST.filter((m) => m.scopes.includes('drive')).map((m) => ({
+// listModels, not MODEL_LIST: it drops models the provider has retired, so
+// the picker cannot offer one whose only possible outcome is a 410.
+const MODELS = listModels('drive').map((m) => ({
   id: m.id,
   label: m.label,
   desc: m.description,

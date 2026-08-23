@@ -70,12 +70,18 @@ export function ModelStatusCard() {
     setEditing(null)
   }, [records, note])
 
+  // Retired models stay listed — this is the status board, and a model that
+  // vanished is exactly what it exists to report. But they can never be 'live':
+  // the default below infers 'live' from nothing more than a configured key,
+  // which is how six retired models would have shown green while every call
+  // returned 410. A recorded status must not be able to override a retirement
+  // either, since that status is hand-set and the retirement is measured.
   const models: ModelWithStatus[] = MODEL_LIST.map((m) => ({
     id: m.id,
     label: m.label,
     configured: isModelConfigured(m.id),
-    status: records[m.id]?.status ?? (isModelConfigured(m.id) ? 'live' : 'down'),
-    note: records[m.id]?.note ?? undefined,
+    status: m.retired ? 'down' : (records[m.id]?.status ?? (isModelConfigured(m.id) ? 'live' : 'down')),
+    note: m.retired ?? records[m.id]?.note ?? undefined,
   }))
 
   const liveCount = models.filter((m) => m.status === 'live').length

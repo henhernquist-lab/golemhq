@@ -20,6 +20,17 @@ You can start editing the page by modifying `app/page.tsx`. The page auto-update
 
 This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
 
+## Checking the model registry
+
+```bash
+pnpm verify:models            # every model, real status codes
+pnpm verify:models --catalog  # plus what each provider currently serves
+```
+
+Exits 1 when the registry offers a model that cannot be called. Also warns when
+a configured API key does not match its provider's key format — the check that
+would have caught `GEMINI_API_KEY` holding a non-AI-Studio credential.
+
 ## Learn More
 
 To learn more about Next.js, take a look at the following resources:

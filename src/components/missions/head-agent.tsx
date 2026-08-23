@@ -22,6 +22,7 @@ import { PlanGate } from '@/components/missions/plan-gate'
 import { DispatchGate, useDispatchCapability } from '@/components/missions/dispatch-gate'
 import { WorkspaceShell, WORKSPACE_CARD_CLASS, WORKSPACE_INSET_CLASS } from '@/components/workspace/workspace-shell'
 import { StatusBadge, type BadgeTone } from '@/components/workspace/status-badge'
+import { listModels, DEFAULT_MODEL_ID } from '@/lib/nim'
 import type { Mission, Task, MissionEvent, TaskStatus, MissionStatus } from '@/lib/missions/types'
 import { TERMINAL_MISSION_STATUSES } from '@/lib/missions/types'
 
@@ -54,6 +55,11 @@ const DISPATCH_ATTEMPTED = new Set([
   'scheduler.wave_starved',
   'scheduler.worktree_failed',
 ])
+
+// listModels(), not MODEL_LIST — it drops provider-retired entries, so the
+// picker cannot offer a model whose only outcome is a 410. The route
+// validates against the same list, so the two cannot disagree.
+const PLANNER_MODELS = listModels()
 
 const TASK_TONE: Record<TaskStatus, BadgeTone> = {
   pending: 'neutral',
@@ -166,6 +172,7 @@ function describe(event: MissionEvent): string | null {
 
 export function HeadAgent({ embedded = false }: { embedded?: boolean }) {
   const [goal, setGoal] = useState('')
+  const [modelId, setModelId] = useState<string>(DEFAULT_MODEL_ID)
   const [starting, setStarting] = useState(false)
   const [dispatching, setDispatching] = useState(false)
   const [cancelling, setCancelling] = useState(false)
@@ -289,7 +296,7 @@ export function HeadAgent({ embedded = false }: { embedded?: boolean }) {
       const res = await fetch('/api/missions/start', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ goal: text }),
+        body: JSON.stringify({ goal: text, modelId }),
       })
       const data = await res.json()
       if (!res.ok) {
@@ -307,7 +314,7 @@ export function HeadAgent({ embedded = false }: { embedded?: boolean }) {
     } finally {
       setStarting(false)
     }
-  }, [goal])
+  }, [goal, modelId])
 
   const release = useCallback(async () => {
     if (!blockedBy) return
@@ -414,9 +421,32 @@ export function HeadAgent({ embedded = false }: { embedded?: boolean }) {
           className="w-full resize-none rounded-lg bg-surface-elevated/70 px-3 py-2.5 font-mono text-xs leading-5 text-foreground placeholder-muted-foreground/50 shadow-sm ring-1 ring-foreground/5 focus:outline-none focus:ring-primary/30"
         />
         <div className="mt-3 flex items-center justify-between gap-3">
-          <p className="font-mono text-[10px] leading-4 text-muted-foreground">
-            plans first · you review the task graph before any builder runs
-          </p>
+          <div className="flex min-w-0 flex-col gap-1.5">
+            <p className="font-mono text-[10px] leading-4 text-muted-foreground">
+              plans first · you review the task graph before any builder runs
+            </p>
+            {/* Per-mission model. planMission always took one; nothing exposed
+                it, so every mission silently got DEFAULT_MODEL_ID — which is
+                how a retired default went unnoticed for two days. */}
+            <label className="flex items-center gap-2">
+              <span className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
+                model
+              </span>
+              <select
+                value={modelId}
+                onChange={(e) => setModelId(e.target.value)}
+                className="rounded-lg bg-surface-elevated/70 px-2 py-1 font-mono text-[10px] leading-4 text-foreground shadow-sm ring-1 ring-foreground/5 focus:outline-none focus:ring-primary/30"
+              >
+                {PLANNER_MODELS.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.label}
+                    {m.id === DEFAULT_MODEL_ID ? ' (default)' : ''}
+                    {m.degraded ? ' · degraded' : ''}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
           <button
             onClick={start}
             disabled={starting || goal.trim().length < 8}
