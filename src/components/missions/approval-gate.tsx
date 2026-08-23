@@ -15,7 +15,7 @@
 // keeping it separate means a 503 here reports itself instead of blanking a
 // dashboard.
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { WORKSPACE_INSET_CLASS } from '@/components/workspace/workspace-shell'
 import { StatusBadge, type BadgeTone } from '@/components/workspace/status-badge'
@@ -76,12 +76,18 @@ export function ApprovalGate({
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [openDiffId, setOpenDiffId] = useState<string | null>(null)
+  // Tracks whether we have ever rendered real approval data. A dropped poll
+  // must keep the last-known diff (so it doesn't vanish mid-read), but a
+  // failure on the very first load — when nothing has ever rendered — must
+  // surface an error instead of looking like "nothing to approve".
+  const hasLoadedRef = useRef(false)
 
   const load = useCallback(async (id: string) => {
     try {
       const res = await fetch(`/api/missions/${id}/approval`, { cache: 'no-store' })
       const body = await res.json().catch(() => ({}))
       if (res.ok) {
+        hasLoadedRef.current = true
         setApproval(body)
         setError(null)
       } else {
@@ -89,7 +95,10 @@ export function ApprovalGate({
         setError(body.error ?? `approval unavailable (${res.status})`)
       }
     } catch {
-      /* keep last-known — a dropped poll must not clear a diff being read */
+      if (!hasLoadedRef.current) {
+        setError('Could not reach the approval service — retry pending')
+      }
+      /* otherwise keep last-known — a dropped poll must not clear a diff being read */
     }
   }, [])
 
