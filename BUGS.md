@@ -94,7 +94,7 @@ relevant severity group.
 ## 🟡 Low
 
 ### B-09 · Forge `.enryrules` save failure is invisible; tree-load failure renders an empty tree
-- **Status:** [ ]
+- **Status:** [x] (fixed in `43bd3e7`, branch `fix/bugs-top5` — doc was stale, the fix landed before this line was ever ticked)
 - **Verdict:** CONFIRMED
 - **Where:** `src/app/forge/page.tsx:1287-1295` (`catch { /* ignore */ }` + only `if (res.ok)`), `:546-557` (tree fetch `.catch(() => setLoadingTree(false))`)
 - **Failure scenario:** A failed save just stops saying "Saving…" with no error; a failed tree fetch renders an empty sidebar with no message.
@@ -115,14 +115,14 @@ relevant severity group.
 - **Fix direction:** Added `sweepExitedSessions(olderThanDays)` to session-store — deletes `exited=true` rows with `last_active_at` older than N days. The sprite-manager reaper calls it once per hour (every 12th 5-min tick), catching orphan rows from dead lambdas the in-memory reaper never saw.
 
 ### B-12 · Uncommitted leftover work in the working tree
-- **Status:** [x] (already committed — all files listed in the original audit were tracked by `c13f470`; nothing remains untracked)
+- **Status:** [~] (mostly — `src/app/api/uptime/route.ts` and `tests/uptime.spec.ts` are tracked as of `c13f470`. Two leftovers remain: `tsconfig.golem-validate.json` is still untracked, though nothing references it so it is scratch rather than a broken dependency; and `graphify-out/` leaves 63 untracked files because it is not in `.gitignore`.)
 - **Verdict:** CONFIRMED
 - **Where:** Untracked at time of audit: `src/app/api/uptime/`, `src/app/api/version/`, `tests/uptime.spec.ts`, `tsconfig.golem-validate.json`, `scripts/tmp-*.mjs`.
 - **Failure scenario:** `/api/uptime` is referenced by `tests/uptime.spec.ts` and head-agent's placeholder text, but is untracked — a clean checkout fails the uptime spec and 404s the route.
 - **Fix direction:** All files now committed; nothing left untracked.
 
 ### B-13 · Agency "one pass over the event stream" comment overstates
-- **Status:** [ ]
+- **Status:** [x] (fixed in `ddf9e95`, branch `fix/bugs-top5` — `liveByAgent` now buckets by name once, then derives per agent)
 - **Verdict:** SUSPECTED
 - **Where:** `src/components/agency/agency-workspace.tsx:236-241` — `deriveAgentActivity` (filter+sort) runs once *per agent*, not once total.
 - **Failure scenario:** At ≤60 events × ~17 agents this is negligible today; not a real perf issue, but the invariant will bite if the activity window grows.
@@ -130,23 +130,78 @@ relevant severity group.
 
 ---
 
-## Fix these first
+## Found after the original audit (8/23)
 
-~~1. **B-01 — Sprite reaper remote kill.**~~ ✅ `4864f32`
-~~2. **B-02 — Mission stuck at `running` on task failure.**~~ ✅ `54a2bf5`
-~~3. **B-03 — Invisible failure reasons in the Command feed.**~~ ✅ `811f2aa`
-~~4. **B-06 — Restore the emptied org-chart migration.**~~ ✅ restored (working tree matches HEAD)
-~~5. **B-04 — agent-cockpit's missing `!res.ok`.**~~ ✅ `7753579`
-~~6. **B-05 — Mission detail failures render as "no tasks".**~~ ✅ (this session)
-~~7. **B-07 — Drive terminal failures are console-only.**~~ ✅ (this session)
-~~8. **B-08 — ApprovalGate first-load vanishes.**~~ ✅ `e106420`
-~~9. **B-10 — HTML error pages parsed as JSON.**~~ ✅ (this session)
-~~10. **B-11 — cloud_terminal_sessions rows accumulate forever.**~~ ✅ (this session)
-~~11. **B-12 — Uncommitted leftover work.**~~ ✅ (already committed)
+These are not from the 8/20–21 code-trace pass. Each was hit live while working
+on something else, and each was confirmed by running it, not by reading it.
 
-All eleven fixed on branch `fix/bugs-top5` (local only, not pushed). Next candidates: **B-09** (Forge `.enryrules` save failure invisible), **B-13** (already fixed in `f61d71e`).
+### B-14 · Six of seven registry models were dead, including `DEFAULT_MODEL_ID`
+- **Status:** [x] (fixed in `c257e99` + `7ff4283`, branch `fix/model-registry-liveness` — **not merged**)
+- **Verdict:** CONFIRMED
+- **Where:** `src/lib/nim.ts` — `DEFAULT_MODEL_ID = 'z-ai/glm-5.2'`
+- **Failure scenario:** NVIDIA NIM retired `z-ai/glm-5.2` at 2026-08-21T09:00Z (410). Every `planMission` call failed with an empty error string and it read as "planning is flaky". The DeepSeek pair had died two weeks earlier (08-07) and nobody noticed at all. Gemini 401s, Groq's llama-3.3 404s, GitHub Models 410s. One model answered.
+- **Fix:** Default moved to `openai/gpt-oss-120b`, qualified on the real planner (3/3, ~16.4s) rather than a ping. New `retired` flag, filtered by `listModels()` so pickers cannot offer a guaranteed 410. `pnpm verify:models` probes every entry through the app's own `getChatModel` and exits 1 when the registry offers something uncallable.
+- **Note:** a LIVE ping does not qualify a model. `nemotron-super-49b` passed 3/3 pings at 790ms and failed 3/3 at planning a four-task graph.
+
+### B-15 · `GEMINI_API_KEY` is the wrong kind of credential
+- **Status:** [ ] **needs Henry — env var, cannot be fixed in code**
+- **Verdict:** CONFIRMED
+- **Failure scenario:** The key is 53 chars starting `AQ.Ab8`. Google AI Studio keys start `AIza`. 401 on every auth style tried — Bearer on the OpenAI-compat path, `?key=` on the native path, `x-goog-api-key` — so it is the key, not the endpoint. Gemini 3.5 Flash is the documented quality anchor and is currently unusable.
+- **Fix direction:** Re-issue from AI Studio and set it. Nothing in code needs to change; the model entry is already marked retired and will need un-marking (`pnpm verify:models` flags a retired model that starts answering).
+- **Mitigation shipped:** `src/lib/model-key-format.ts` warns at boot and in `verify:models` when a configured key does not match its provider's prefix. Warn-only.
+
+### B-16 · CLI detection is last-write-wins across hosts
+- **Status:** [~] (code fixed on `feat/multi-host-dispatch`; **migration written, NOT applied**)
+- **Verdict:** CONFIRMED
+- **Where:** `src/lib/missions/store.ts` `recordDetection()`; `agents.detected_host` from `20260807040000_agent_cli_detection.sql`
+- **Failure scenario:** Detection lives in four columns on the agent row, so one host's sweep overwrites another's. Running detection on the Sprite flipped every row and the capability probe then reported `host=local canDispatch=false — no builder has ever been detected on "local"`. Measuring one host made the other undispatchable.
+- **Fix:** `20260823020000_agent_detections_per_host.sql` adds `(agent_id, host)` rows so a sweep is idempotent per host. Until applied, reads fall back to the single column — one host visible at a time, whichever swept last.
+- **Live note:** the Sprite is NOT empty. It has all six builders installed and working (claude 2.1.240, gemini, opencode, hermes, crush, freebuff) and a checkout at `/home/sprite/golemhq`. A task was dispatched and completed there. Only the ledger was empty.
+
+### B-17 · A mission planned where it cannot be dispatched did nothing, silently
+- **Status:** [x] (fixed in `cb74967`/`0439a49`/`867693b`, branch `feat/multi-host-dispatch` — **not merged**)
+- **Verdict:** CONFIRMED
+- **Where:** `src/app/api/missions/[id]/dispatch/route.ts`
+- **Failure scenario:** The route refused with a good 501 and **recorded nothing**. The only copy of the reason lived in React state and died on reload, leaving a mission at `running` with 12 PENDING tasks and an event feed ending at "planning → running" — identical to a mission planned five seconds ago. Overlaps B-03 but is a distinct path: the refusal never became an event at all.
+- **Fix:** the refusal is now a `mission.dispatch_blocked` event; a capability probe tells the UI before the press; a "planned, never dispatched" banner is derived from the stored stream.
+
+### B-18 · Nothing is merged to main — 26 commits across 6 branches
+- **Status:** [ ] **needs Henry — merge decision**
+- **Verdict:** CONFIRMED
+- **Failure scenario:** Every fix in this document, plus Batches 11 and 12 and the terminal sweep, is on an unmerged branch. `fix/bugs-top5` alone is 12 commits ahead. The bugs are fixed in git and still live in the running app. `BUGS.md` itself exists only on `fix/bugs-top5`, not on main.
+- **Branches:** `fix/bugs-top5` (12), `feat/multi-host-dispatch` (5), `feat/batch-12-agency` (4), `feat/batch-11-reconciled` (2), `fix/model-registry-liveness` (2), `fix/cruise-terminal-sweep` (1).
+
+### B-19 · Three migrations written and not applied
+- **Status:** [ ] **needs Henry — migrations are applied by hand**
+- **Verdict:** CONFIRMED
+- `20260819010000_batch11_plan_approval.sql` (`feat/batch-11-reconciled`) — gate runs degraded on `planning` without it
+- `20260818120000_agent_instruction_history.sql` (`feat/batch-12-agency`) — no prompt version history without it
+- `20260823020000_agent_detections_per_host.sql` (`feat/multi-host-dispatch`) — B-16 above
+
+### B-20 · Planner runs unground when repo context times out
+- **Status:** [ ] untouched
+- **Verdict:** CONFIRMED (observed live)
+- **Where:** `src/lib/missions/repo-context.ts` via `planner.context`
+- **Failure scenario:** A real mission recorded `planner.context {"chars":0,"warning":"repo context unavailable: timed out"}` and planned anyway. Degrading rather than failing is the right call and it is recorded honestly, but the plan was written with zero grounding in the repo and the Command feed renders that event as "read repo context (no manifest)" — which reads like success.
+- **Fix direction:** render the warning in `describe()`; consider a retry before giving up.
+
+### B-21 · Disk hit 100% mid-session and broke git
+- **Status:** [~] (freed to ~1.8G by clearing regenerable `.next` caches in worktrees)
+- **Verdict:** CONFIRMED
+- **Failure scenario:** `git stash` failed with `fatal: … index.lock write error. Out of diskspace`, leaving a stale lock. This is the documented precondition for the `.env.local` truncation incident. Verified afterwards: `git fsck` clean, `.env.local` intact.
+- **Fix direction:** `/workspaces/enry.agent/.next` is 1.1G and was left alone in case another session was using it. `graphify-out/` is also unignored (B-12).
 
 ---
+
+## Fix these first
+
+The original 13 are all fixed in git. What is left is almost entirely **not code**.
+
+1. **B-18 — merge something.** 26 commits across 6 branches, none on main. Every fix below this line is already written and none of it is running. This is now the single highest-value action.
+2. **B-15 — re-issue `GEMINI_API_KEY`.** One env var. Brings back the documented quality anchor and takes the registry from 2 live models to 3. Cannot be done in code.
+3. **B-19 — apply the three migrations.** Batch 11's gate runs degraded without one, Batch 12 has no version history without another, and B-16 keeps the Sprite and Codespace mutually exclusive until the third lands.
+4. **B-20 — ungrounded planning.** Plans are being written with zero repo context and the feed renders it as success.
+5. **B-12 / B-21 — housekeeping.** Gitignore `graphify-out/`, decide on `tsconfig.golem-validate.json`, reclaim the 1.1G `.next`.
 
 ## Notes
 
