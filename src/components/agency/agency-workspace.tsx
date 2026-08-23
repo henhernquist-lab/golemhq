@@ -40,6 +40,7 @@ import { StatusBadge, type BadgeTone } from '@/components/workspace/status-badge
 import { AGENT_LAYER_LABELS, AGENT_LAYERS, type Agent, type AgentLayer, type MissionEvent } from '@/lib/missions/types'
 import { modelChoicesForCli } from '@/lib/missions/cli-models'
 import { deriveAgentActivity, type AgentActivity, type AgentLiveState } from '@/lib/missions/agent-live-state'
+import { parseJsonResponse } from '@/lib/fetch-json'
 
 const POLL_MS = 6000
 
@@ -312,10 +313,10 @@ export function AgencyWorkspace({ embedded = false }: { embedded?: boolean }) {
   const load = useCallback(async () => {
     try {
       const res = await fetch('/api/agency', { cache: 'no-store' })
-      const data = await res.json()
-      if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`)
-      setAgents(data.agents ?? [])
-      setActivity(data.activity ?? [])
+      const parsed = await parseJsonResponse<{ agents?: AgencyAgent[]; activity?: MissionEvent[] }>(res)
+      if (!parsed.ok) throw new Error(parsed.message)
+      setAgents(parsed.data.agents ?? [])
+      setActivity(parsed.data.activity ?? [])
       setError(null)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'failed to load')
