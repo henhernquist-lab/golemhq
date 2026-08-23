@@ -39,7 +39,7 @@ import {
 import { StatusBadge, type BadgeTone } from '@/components/workspace/status-badge'
 import { AGENT_LAYER_LABELS, AGENT_LAYERS, type Agent, type AgentLayer, type MissionEvent } from '@/lib/missions/types'
 import { modelChoicesForCli } from '@/lib/missions/cli-models'
-import { deriveAgentActivity, type AgentActivity, type AgentLiveState } from '@/lib/missions/agent-live-state'
+import { deriveAgentActivity, agentOf, type AgentActivity, type AgentLiveState } from '@/lib/missions/agent-live-state'
 import { parseJsonResponse } from '@/lib/fetch-json'
 
 const POLL_MS = 6000
@@ -313,7 +313,7 @@ export function AgencyWorkspace({ embedded = false }: { embedded?: boolean }) {
   const load = useCallback(async () => {
     try {
       const res = await fetch('/api/agency', { cache: 'no-store' })
-      const parsed = await parseJsonResponse<{ agents?: AgencyAgent[]; activity?: MissionEvent[] }>(res)
+      const parsed = await parseJsonResponse<{ agents?: AgencyAgent[]; activity?: ActivityEvent[] }>(res)
       if (!parsed.ok) throw new Error(parsed.message)
       setAgents(parsed.data.agents ?? [])
       setActivity(parsed.data.activity ?? [])
@@ -341,7 +341,8 @@ export function AgencyWorkspace({ embedded = false }: { embedded?: boolean }) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ enabled: !agent.enabled }),
       })
-      if (!res.ok) throw new Error((await res.json()).error ?? `HTTP ${res.status}`)
+      const parsed = await parseJsonResponse<{ error?: string }>(res)
+      if (!parsed.ok) throw new Error(parsed.message)
     } catch (err) {
       setAgents((prev) => prev.map((a) => (a.id === agent.id ? { ...a, enabled: agent.enabled } : a)))
       setError(err instanceof Error ? err.message : 'failed to update agent')
@@ -358,7 +359,8 @@ export function AgencyWorkspace({ embedded = false }: { embedded?: boolean }) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ model }),
       })
-      if (!res.ok) throw new Error((await res.json()).error ?? `HTTP ${res.status}`)
+      const parsed = await parseJsonResponse<{ error?: string }>(res)
+      if (!parsed.ok) throw new Error(parsed.message)
     } catch (err) {
       setAgents((prev) => prev.map((a) => (a.id === agent.id ? { ...a, model: previous } : a)))
       setError(err instanceof Error ? err.message : 'failed to update model')
@@ -380,20 +382,30 @@ export function AgencyWorkspace({ embedded = false }: { embedded?: boolean }) {
     }
   }
 
-  // One pass over the event stream per poll, shared by every card. Deriving
-  // inside each card would re-scan the whole stream 17 times per render.
+  // One pass over the event stream per poll, bucketed by agent, then each
+  // card derives its state from its own bucket. Deriving inside each card
+  // would re-scan the whole stream once per agent (17× per render); this
+  // scans it once and shares the result.
   const liveByAgent = useMemo(() => {
+    const byName = new Map<string, MissionEvent[]>()
+    for (const e of activity as MissionEvent[]) {
+      const name = agentOf(e)
+      if (!name) continue
+      const bucket = byName.get(name)
+      if (bucket) bucket.push(e)
+      else byName.set(name, [e])
+    }
     const map = new Map<string, AgentActivity>()
-    for (const a of agents) map.set(a.id, deriveAgentActivity(a.name, activity as MissionEvent[]))
+    for (const a of agents) map.set(a.id, deriveAgentActivity(a.name, byName.get(a.name) ?? []))
     return map
   }, [agents, activity])
 
   const fireAgent = useCallback(async (agent: AgencyAgent) => {
     if (!window.confirm(`Remove ${agent.name} from the roster? Historical missions keep their event trail.`)) return
     const res = await fetch(`/api/missions/agents/${agent.id}`, { method: 'DELETE' })
-    if (!res.ok) {
-      const body = await res.json().catch(() => ({}))
-      setError(body.error ?? `Could not remove ${agent.name}.`)
+    const parsed = await parseJsonResponse<{ error?: string }>(res)
+    if (!parsed.ok) {
+      setError(parsed.message)
       return
     }
     load()
