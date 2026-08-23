@@ -145,6 +145,13 @@ export function AgentCockpit() {
           body: JSON.stringify({ repo, command, session_id: sessionId, model, effort }),
           signal: controller.signal,
         })
+        if (!res.ok) {
+          const detail = await res.text().catch(() => '')
+          let parsed: { error?: string } | null = null
+          try { parsed = JSON.parse(detail) } catch { /* not JSON */ }
+          push({ id: uid(), role: 'agent', kind: 'error', text: parsed?.error || `Request failed (HTTP ${res.status})` })
+          return
+        }
         const data = await res.json()
         if (data.session_id) setSessionId(data.session_id)
         setBranch(data.current_branch ?? null)
