@@ -11,11 +11,13 @@ import {
 import { DiffView } from '@/components/terminal/diff-view'
 
 // ── Config ───────────────────────────────────────────────────────────────────
-import { MODEL_LIST } from '@/lib/nim'
+import { listModels } from '@/lib/nim'
 
 interface RepoOption { full_name: string; default_branch: string; private: boolean }
 
-const MODELS = MODEL_LIST.filter((m) => m.scopes.includes('drive')).map((m) => ({
+// listModels, not MODEL_LIST: it drops models the provider has retired, so
+// the picker cannot offer one whose only possible outcome is a 410.
+const MODELS = listModels('drive').map((m) => ({
   id: m.id,
   label: m.label,
   hint: m.description,

@@ -41,6 +41,23 @@ export interface ModelMeta {
    */
   degraded?: string
   /**
+   * Set when the provider has REMOVED the model — 410 end-of-life, or a 404
+   * that means the catalog no longer carries it. Not the same as `degraded`,
+   * and the difference is why this exists rather than reusing it: a degraded
+   * model can still answer, so it stays selectable. A retired one cannot ever
+   * answer, so offering it is offering a guaranteed failure.
+   *
+   * listModels() filters these out, which removes them from every picker and
+   * from defaultModelForScope. The entry stays in MODEL_LIST on purpose: it
+   * keeps the id resolvable for old rows in missions/usage_log that reference
+   * it, and it records what happened instead of leaving a silent deletion.
+   *
+   * Value is the reason, with its date and status — verified by
+   * scripts/verify-models.mjs, never assumed. That script also fails if a
+   * model marked retired starts answering again.
+   */
+  retired?: string
+  /**
    * Per-model cap on requested output tokens. Groq bills `prompt + max_tokens`
    * against a rolling per-minute budget *whether or not the output is used*, so
    * a blanket 4096 reservation on a 6000 TPM model burns two-thirds of the
@@ -101,12 +118,47 @@ export interface ModelMeta {
 // actually be called.
 // Order matters: several call sites treat the first entry of a scope as that
 // scope's default (chat/architect routes' CHAT_MODELS[0] fallback,
-// defaultModelForScope, Drive auto-select tiebreaks). GLM 5.2 leads so those
-// all resolve to the same model DEFAULT_MODEL_ID names — otherwise the
+// defaultModelForScope, Drive auto-select tiebreaks). GPT-OSS 120B leads so
+// those all resolve to the same model DEFAULT_MODEL_ID names — otherwise the
 // "default" would silently be whichever model happened to be listed first.
+// It took the lead from GLM 5.2 when NIM retired that model; retired entries
+// stay in this array but listModels() filters them out, so they can never be
+// what a picker or a scope default lands on.
 export const MODEL_LIST: ModelMeta[] = [
   {
+    id: 'openai/gpt-oss-120b',
+    label: 'GPT-OSS 120B',
+    company: 'Groq',
+    description: 'Open-source OpenAI model hosted on Groq.',
+    scopes: ['chat', 'drive'],
+    defaultEffort: 'high',
+    supportsReasoning: true,
+    systemPromptTier: 'haiku',
+    // 8000 TPM. Deliberately NOT raised despite the haiku tier freeing room:
+    // a plain turn is 1409 + history + reservation, so 2048 tolerates ~4540
+    // tokens of history (~20k chars) while compaction fires at 16k chars. That
+    // ordering is the safety property — at 4096 the ceiling drops to ~11k
+    // chars, below the compaction threshold, and a long conversation would 413
+    // before compaction could rescue it.
+    maxOutputTokens: 2048,
+    // Moved to the haiku tier (Henry's call, overriding the earlier decision to
+    // leave this model on full). P1 falls from 3793 to 1409 against the 24-tool
+    // production set — a bigger drop than the 70B's, since this tokenizer is
+    // more efficient on the short prompt.
+    //
+    // That turns a turn that could not fit at ANY reservation into one with
+    // real headroom. Two steps now cost 2818 of 8000 rather than 7586, leaving
+    // 5182 to split instead of 414:
+    //   2×1409 + 800 (2800-char result) + 2×1024 = 5666, margin 2334.
+    // History is charged on both steps, so that margin covers roughly 1160
+    // tokens (~4600 chars) of prior conversation.
+    maxOutputTokensWithTools: 1024,
+    toolResultMaxChars: 2800,
+  },
+  {
     id: 'z-ai/glm-5.2',
+    retired:
+      'NVIDIA NIM end-of-life 2026-08-21T09:00Z (410). Was DEFAULT_MODEL_ID; every planMission call failed with an empty error for two days before anyone traced it. Verified by scripts/verify-models.mjs.',
     label: 'GLM 5.2',
     company: 'NVIDIA NIM',
     description: 'Default. Versatile all-rounder.',
@@ -128,6 +180,8 @@ export const MODEL_LIST: ModelMeta[] = [
     // returns ResourceExhausted a fair fraction of the time (measured 3/5,
     // queue depth 1863/48), so it's offered as a choice, not a foundation.
     id: 'deepseek-ai/deepseek-v4-flash',
+    retired:
+      'NVIDIA NIM end-of-life 2026-08-07T09:00Z (410). Its successor deepseek-v4-flash-0731 is in the NIM catalog but timed out 3/3 at 45s, so it is not a drop-in replacement.',
     label: 'DeepSeek V4 Flash',
     company: 'DeepSeek (NVIDIA NIM)',
     description: 'Fast DeepSeek. Free-tier capacity is shared — can be busy at peak.',
@@ -144,6 +198,8 @@ export const MODEL_LIST: ModelMeta[] = [
     // silently dropped. Capacity issues resolve; when it starts answering
     // again, clear `degraded` and it needs no other change.
     id: 'deepseek-ai/deepseek-v4-pro',
+    retired:
+      'NVIDIA NIM end-of-life 2026-08-07T09:00Z (410).',
     label: 'DeepSeek V4 Pro',
     company: 'DeepSeek (NVIDIA NIM)',
     description: 'Full-size DeepSeek. Strongest on complex tasks when NVIDIA capacity is available.',
@@ -159,6 +215,8 @@ export const MODEL_LIST: ModelMeta[] = [
   },
   {
     id: 'gemini-3.5-flash',
+    retired:
+      '401 on every auth style: Bearer on the OpenAI-compat path, ?key= on the native path, and x-goog-api-key. GEMINI_API_KEY holds a 53-char \'AQ.Ab8…\' value, which is not an AI Studio API key (those begin \'AIza\'). The KEY is wrong, not the endpoint — re-issue it and this model should come straight back.',
     label: 'Gemini 3.5 Flash',
     company: 'Google',
     description: 'Fast multimodal — free-tier quota available.',
@@ -168,6 +226,8 @@ export const MODEL_LIST: ModelMeta[] = [
   },
   {
     id: 'llama-3.3-70b-versatile',
+    retired:
+      '404 on Groq — no longer in that catalog (13 models remain, none are llama-3.3). The weights still exist on NVIDIA NIM as meta/llama-3.3-70b-instruct, which is a different id and a different provider.',
     label: 'Llama 3.3 70B',
     company: 'Groq',
     description: 'Fast, capable generalist on Groq. Chat only — no tools or web search.',
@@ -224,6 +284,8 @@ export const MODEL_LIST: ModelMeta[] = [
     // adapter (all OpenAI-compatible endpoints get tool schemas), but the
     // model may ignore or error on them.
     id: 'anthropic/claude-3.5-sonnet',
+    retired:
+      '410 github_models_retirement_brownout. GitHub Models calls this a scheduled retirement brownout, so it may answer again briefly before going for good; verify-models.mjs will flag it if it does.',
     label: 'Claude 3.5 Sonnet',
     company: 'Anthropic (GitHub Models)',
     description: 'Claude via GitHub Models — strong reasoning, long context. Rate limits unconfirmed.',
@@ -236,36 +298,6 @@ export const MODEL_LIST: ModelMeta[] = [
     // Rate limits unconfirmed — lean prompt is the safest default.
     systemPromptTier: 'haiku',
   },
-  {
-    id: 'openai/gpt-oss-120b',
-    label: 'GPT-OSS 120B',
-    company: 'Groq',
-    description: 'Open-source OpenAI model hosted on Groq.',
-    scopes: ['chat', 'drive'],
-    defaultEffort: 'high',
-    supportsReasoning: true,
-    systemPromptTier: 'haiku',
-    // 8000 TPM. Deliberately NOT raised despite the haiku tier freeing room:
-    // a plain turn is 1409 + history + reservation, so 2048 tolerates ~4540
-    // tokens of history (~20k chars) while compaction fires at 16k chars. That
-    // ordering is the safety property — at 4096 the ceiling drops to ~11k
-    // chars, below the compaction threshold, and a long conversation would 413
-    // before compaction could rescue it.
-    maxOutputTokens: 2048,
-    // Moved to the haiku tier (Henry's call, overriding the earlier decision to
-    // leave this model on full). P1 falls from 3793 to 1409 against the 24-tool
-    // production set — a bigger drop than the 70B's, since this tokenizer is
-    // more efficient on the short prompt.
-    //
-    // That turns a turn that could not fit at ANY reservation into one with
-    // real headroom. Two steps now cost 2818 of 8000 rather than 7586, leaving
-    // 5182 to split instead of 414:
-    //   2×1409 + 800 (2800-char result) + 2×1024 = 5666, margin 2334.
-    // History is charged on both steps, so that margin covers roughly 1160
-    // tokens (~4600 chars) of prior conversation.
-    maxOutputTokensWithTools: 1024,
-    toolResultMaxChars: 2800,
-  },
 ]
 
 // Default chat model — falls back here if a request supplies an unknown id.
@@ -274,7 +306,32 @@ export const MODEL_LIST: ModelMeta[] = [
 // Measured back-to-back on NIM: GLM 5.2 5/5, DeepSeek V4 Flash 3/5
 // (ResourceExhausted under shared load). Must never point at an OpenRouter-
 // routed model — a credit-exhausted account there is what broke every new chat.
-export const DEFAULT_MODEL_ID = 'z-ai/glm-5.2'
+// Chosen by measurement on the real workload, not by a liveness ping.
+//
+// GLM 5.2 held this until NVIDIA NIM retired it on 2026-08-21T09:00Z (410).
+// For two days after that every planMission call failed with an empty error
+// string and it read as "planning is flaky" — the whole reason
+// scripts/verify-models.mjs now exists.
+//
+// Replacement candidates were probed three times each. A liveness ping is not
+// enough to qualify one: nvidia/llama-3.3-nemotron-super-49b-v1.5 answered
+// 3/3 pings at ~790ms and then failed 3/3 at planning a four-task graph,
+// timing out every time. Planning is a long structured generation and a model
+// can be reachable without being able to finish one.
+//
+// Measured on the planner itself (three real planMission runs each):
+//   openai/gpt-oss-120b                        3/3  ~16.4s  3-4 tasks  ← this
+//   nvidia/llama-3.3-nemotron-super-49b-v1.5   0/3  timeout every run
+// And on a liveness ping only, so not qualified:
+//   meta/llama-3.3-70b-instruct        0/3 timeout
+//   deepseek-ai/deepseek-v4-flash-0731 0/3 timeout
+//   minimaxai/minimax-m3               1/3 (429)
+//   moonshotai/kimi-k3                 3/3 but ~6.8s
+//
+// Re-check with `pnpm verify:models`. Note this model's tight Groq budget
+// (8000 TPM, maxOutputTokens deliberately held at 2048) — see its MODEL_LIST
+// entry before raising anything.
+export const DEFAULT_MODEL_ID = 'openai/gpt-oss-120b'
 
 // ── Provider config (server-only — env reads happen at request time) ──
 // baseURL + apiKey getter per model. All providers expose
@@ -466,7 +523,18 @@ export function getModelMeta(id: string): ModelMeta | undefined {
 // zero first-party models and crashed /agent on `MODELS[0].id`. Keep env
 // access out of this function; use listConfiguredModels() on the server.
 export function listModels(scope?: ModelScope): ModelMeta[] {
-  return scope ? MODEL_LIST.filter((m) => m.scopes.includes(scope)) : MODEL_LIST
+  // Retired models are filtered here rather than deleted from MODEL_LIST, so
+  // one filter covers every picker, defaultModelForScope, and the "first entry
+  // is the default" convention this list's ordering relies on. Deleting them
+  // instead would make getModelMeta() return undefined for ids that older
+  // mission and usage_log rows still reference.
+  const live = MODEL_LIST.filter((m) => !m.retired)
+  return scope ? live.filter((m) => m.scopes.includes(scope)) : live
+}
+
+/** Every entry including retired ones — for history views that must resolve old ids. */
+export function listAllModels(): ModelMeta[] {
+  return MODEL_LIST
 }
 
 /**
@@ -487,6 +555,29 @@ export function defaultModelForScope(scope: ModelScope): string {
 // Use these from API routes. Tree-shake friendly — pickers that only import
 // `MODEL_LIST` and `getModelMeta` won't pull createOpenAI into the client bundle.
 const hfRouterKey = () => process.env.HUGGINGFACE_API_KEY ?? process.env.HF_TOKEN ?? ''
+
+/**
+ * SERVER-ONLY: where a model id actually routes, for diagnostics.
+ *
+ * Exported for scripts/verify-models.mjs, which lists each provider's live
+ * catalog. Liveness itself is probed through getChatModel — the app's own
+ * factory — so the probe cannot disagree with the app about which endpoint a
+ * model uses. That distinction is the whole point: GLM 5.2 was once declared
+ * dead on the strength of a 401 from api.z.ai, an endpoint it has never
+ * routed through. It is served by NVIDIA NIM. Same class of bug as the
+ * hand-rolled .env parser in scripts/load-env.mjs — a second source of truth
+ * that is free to be wrong.
+ */
+export function providerTargetFor(id: string): { baseURL: string; apiKey: string } | null {
+  const cfg = PROVIDERS[id]
+  if (!cfg) return null
+  // baseURL is `string | (() => string)` — some providers resolve theirs at
+  // call time. Resolve it here so callers get the URL actually used.
+  return {
+    baseURL: typeof cfg.baseURL === 'function' ? cfg.baseURL() : cfg.baseURL,
+    apiKey: cfg.getApiKey(),
+  }
+}
 
 export function isModelConfigured(id: string): boolean {
   if (isCommunityModelId(id)) return Boolean(hfRouterKey())

@@ -8,6 +8,7 @@
     "start": "next start -p 8082",
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
+    "verify:models": "node --import ./scripts/missions-loader.mjs --experimental-strip-types ./scripts/verify-models.mjs",
     "test:e2e": "playwright test",
     "test:e2e:headed": "playwright test --headed"
   },
