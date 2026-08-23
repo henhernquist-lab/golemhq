@@ -43,6 +43,9 @@ function agentOf(event: MissionEvent): string | null {
   return ORCHESTRATOR_BY_PREFIX[event.type.split('.')[0]] ?? null
 }
 
+/** Exposed so callers that bucket events by agent can do a single stream pass. */
+export { agentOf }
+
 /**
  * Newest-first scan per agent. The first event that implies a state wins, so a
  * later `failed` is not masked by the `running` that preceded it.

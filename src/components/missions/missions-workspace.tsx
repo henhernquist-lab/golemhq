@@ -34,6 +34,7 @@ import { StatusBadge, type BadgeTone } from '@/components/workspace/status-badge
 
 import type { Agent, Mission, Task, TaskStatus, MissionStatus } from '@/lib/missions/types'
 import { AGENT_LAYER_LABELS } from '@/lib/missions/types'
+import { parseJsonResponse } from '@/lib/fetch-json'
 
 const POLL_MS = 5000
 
@@ -112,6 +113,7 @@ export function MissionsWorkspace({ embedded = false }: { embedded?: boolean }) 
   const [validations, setValidations] = useState<Record<string, ValidationPayload>>({})
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  const [missionError, setMissionError] = useState<string | null>(null)
   const [openTaskId, setOpenTaskId] = useState<string | null>(null)
   const [hiring, setHiring] = useState(false)
   const [editing, setEditing] = useState<EditableAgent | null>(null)
@@ -120,10 +122,10 @@ export function MissionsWorkspace({ embedded = false }: { embedded?: boolean }) 
   const loadList = useCallback(async () => {
     try {
       const res = await fetch('/api/missions', { cache: 'no-store' })
-      if (!res.ok) throw new Error((await res.json()).error ?? `HTTP ${res.status}`)
-      const data = await res.json()
-      setMissions(data.missions ?? [])
-      setAgents(data.agents ?? [])
+      const parsed = await parseJsonResponse<{ missions?: Mission[]; agents?: AgentWithDetection[] }>(res)
+      if (!parsed.ok) throw new Error(parsed.message)
+      setMissions(parsed.data.missions ?? [])
+      setAgents(parsed.data.agents ?? [])
       setError(null)
     } catch (err) {
       // Keep the last-known view rather than blanking it — a poll that fails
@@ -137,14 +139,23 @@ export function MissionsWorkspace({ embedded = false }: { embedded?: boolean }) 
   const loadMission = useCallback(async (id: string) => {
     try {
       const res = await fetch(`/api/missions/${id}`, { cache: 'no-store' })
-      if (!res.ok) return
-      const data = await res.json()
-      setTasks(data.tasks ?? [])
-      setValidations(data.validations ?? {})
-      setLeases(data.leases ?? {})
-      setConflicts(data.conflicts ?? {})
-    } catch {
-      /* keep last-known */
+      const parsed = await parseJsonResponse<{
+        tasks?: Task[]
+        validations?: Record<string, unknown>
+        leases?: Record<string, unknown>
+        conflicts?: Record<string, unknown>
+      }>(res)
+      if (!parsed.ok) {
+        setMissionError(parsed.message)
+        return
+      }
+      setTasks(parsed.data.tasks ?? [])
+      setValidations((parsed.data.validations as Record<string, ValidationPayload>) ?? {})
+      setLeases((parsed.data.leases as Record<string, LeaseView[]>) ?? {})
+      setConflicts((parsed.data.conflicts as Record<string, ConflictView>) ?? {})
+      setMissionError(null)
+    } catch (err) {
+      setMissionError(err instanceof Error ? err.message : 'could not load mission')
     }
   }, [])
 
@@ -155,7 +166,11 @@ export function MissionsWorkspace({ embedded = false }: { embedded?: boolean }) 
   }, [loadList])
 
   useEffect(() => {
-    if (!selectedId) return
+    if (!selectedId) {
+      setTasks([])
+      setMissionError(null)
+      return
+    }
     loadMission(selectedId)
     const timer = setInterval(() => loadMission(selectedId), POLL_MS)
     return () => clearInterval(timer)
@@ -237,7 +252,12 @@ export function MissionsWorkspace({ embedded = false }: { embedded?: boolean }) 
           {!selected && (
             <p className="font-mono text-xs text-muted-foreground">select a mission to see its task graph</p>
           )}
-          {selected && tasks.length === 0 && (
+          {selected && missionError && (
+            <div className="rounded-xl bg-destructive/10 px-4 py-3 font-mono text-xs leading-5 text-destructive shadow-sm ring-1 ring-destructive/20">
+              {missionError}
+            </div>
+          )}
+          {selected && !missionError && tasks.length === 0 && (
             <p className="font-mono text-xs text-muted-foreground">no tasks on this mission</p>
           )}
           {/* Each task lands as its own branch, so what is being approved is a

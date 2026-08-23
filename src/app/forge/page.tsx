@@ -99,6 +99,7 @@ type Mode = 'auto' | 'manual'
 // intentional Drive-only entry). New models become available here the
 // instant they're added to the registry with `scopes: ['drive']`.
 import { listModels, DEFAULT_MODEL_ID } from '@/lib/nim'
+import { parseJsonResponse } from '@/lib/fetch-json'
 
 const MODELS = listModels('drive').map((m) => ({
   id: m.id,
@@ -379,6 +380,7 @@ export default function AgentPage() {
   const [filePaths, setFilePaths] = useState<string[]>([])
   const [expandedDirs, setExpandedDirs] = useState<Set<string>>(new Set())
   const [loadingTree, setLoadingTree] = useState(false)
+  const [treeError, setTreeError] = useState<string | null>(null)
 
   // Manual mode plan context
   const [planContext, setPlanContext] = useState<{ targetFile: string; isNewFile: boolean; instruction: string } | null>(null)
@@ -401,6 +403,7 @@ export default function AgentPage() {
   const [enryRulesContent, setEnryRulesContent] = useState('')
   const [enryRulesEditing, setEnryRulesEditing] = useState(false)
   const [enryRulesSaving, setEnryRulesSaving] = useState(false)
+  const [enryRulesError, setEnryRulesError] = useState<string | null>(null)
 
   // ─── Terminal workspace ─────────────────────────────────
   // The terminal workspace owns its PTY metadata, layout, reconnection, and
@@ -544,17 +547,26 @@ export default function AgentPage() {
   // Load file tree when repo changes
   useEffect(() => {
     if (!repo || !selectedRepo) return
+    setTreeError(null)
     fetch('/api/terminal/tree', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ repo, branch: currentBranch ?? selectedRepo.default_branch }),
     })
-      .then((r) => r.json())
-      .then((d) => {
-        setFilePaths(d.paths ?? [])
+      .then((r) => parseJsonResponse<{ paths?: string[]; error?: string }>(r))
+      .then((parsed) => {
+        if (!parsed.ok) {
+          setTreeError(parsed.message)
+          setLoadingTree(false)
+          return
+        }
+        setFilePaths(parsed.data.paths ?? [])
         setLoadingTree(false)
       })
-      .catch(() => setLoadingTree(false))
+      .catch((err) => {
+        setTreeError(err instanceof Error ? err.message : 'failed to load file tree')
+        setLoadingTree(false)
+      })
   }, [repo, selectedRepo, currentBranch])
 
   // Close menus on outside click
@@ -1238,6 +1250,9 @@ USER REQUEST: ${userText}`
             ) : (
               <p className="px-3 font-mono text-[10px] text-muted-foreground/50 leading-relaxed">Select a repository to browse its files.</p>
             )}
+            {treeError && (
+              <p className="px-3 mt-1 font-mono text-[10px] text-warning leading-relaxed">⚠ {treeError}</p>
+            )}
           </div>
 
           {/* .enryrules */}
@@ -1278,6 +1293,7 @@ USER REQUEST: ${userText}`
                     <button
                       onClick={async () => {
                         setEnryRulesSaving(true)
+                        setEnryRulesError(null)
                         try {
                           const res = await fetch('/api/terminal/enryrules', {
                             method: 'PUT',
@@ -1285,7 +1301,13 @@ USER REQUEST: ${userText}`
                             body: JSON.stringify({ repo, content: enryRulesContent }),
                           })
                           if (res.ok) { setEnryRulesEditing(false); setHasEnryRules(true) }
-                        } catch { /* ignore */ }
+                          else {
+                            const body = await res.json().catch(() => ({}))
+                            setEnryRulesError(body.error ?? `save failed (${res.status})`)
+                          }
+                        } catch (err) {
+                          setEnryRulesError(err instanceof Error ? err.message : 'save failed — network error')
+                        }
                         setEnryRulesSaving(false)
                       }}
                       disabled={enryRulesSaving}
@@ -1300,6 +1322,9 @@ USER REQUEST: ${userText}`
                       Cancel
                     </button>
                   </div>
+                  {enryRulesError && (
+                    <p className="mt-1 font-mono text-[10px] text-warning leading-relaxed">⚠ {enryRulesError}</p>
+                  )}
                 </div>
               )}
             </div>

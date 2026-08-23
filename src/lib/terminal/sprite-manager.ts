@@ -7,6 +7,7 @@ import {
   touchSession,
   markExited,
   deleteSession as deleteStoredSession,
+  sweepExitedSessions,
 } from './session-store'
 
 // Cloud-terminal session manager — the deployed counterpart to pty-manager.ts.
@@ -653,23 +654,42 @@ export function getScrollback(id: string): string {
 // backstop for the long-lived Codespace path and for leaked orphan sessions.
 
 let reaperTimer: NodeJS.Timeout | null = null
+let sweepTicks = 0
 
 function reap() {
   const now = Date.now()
   for (const [id, session] of sessions) {
     if (session.exited) {
+      // The session has already told us it exited (markExited set the durable
+      // row's exited=true) but nothing ever deletes that row — so exited rows
+      // accumulate forever. Drop the in-memory entry AND the durable row here.
       sessions.delete(id)
+      void deleteStoredSession(id)
       continue
     }
     const idle = now - session.lastWriteAt
     if (session.dataListeners.size === 0 && idle > 30 * 60 * 1000) {
-      try {
-        session.ws?.close()
-      } catch {
-        /* ignore */
-      }
-      sessions.delete(id)
+      // Complete the remote kill, not just the local drop. Closing the WS
+      // alone leaves the Sprites-side bash running forever (TTY sessions
+      // survive WS disconnect by design, max_run_after_disconnect=0) and the
+      // durable row with exited=false, so a later resolveSession could rehydrate
+      // and reattach to the very session the reaper thought it cleaned — the
+      // leaked-sessions pattern this reaper exists to close. killSession does
+      // the kill POST + store cleanup; firing it here mirrors pty-manager's
+      // reaper, which calls session.pty.kill().
+      void killSession(id).catch(() => {
+        /* best-effort — the map entry is dropped either way */
+      })
     }
+  }
+
+  // Periodic durable-row sweep: cleans exited rows from functions that died
+  // before their reaper ran. The map-based cleanup above only handles rows this
+  // instance knows about; orphan rows from dead lambdas accumulate indefinitely
+  // without a backstop. Throttled to once per hour (every 12th 5-min tick).
+  sweepTicks = (sweepTicks + 1) % 12
+  if (sweepTicks === 0) {
+    void sweepExitedSessions(7).catch(() => { /* best-effort */ })
   }
 }
 

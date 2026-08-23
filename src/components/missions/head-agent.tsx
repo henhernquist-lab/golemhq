@@ -71,7 +71,26 @@ function describe(event: MissionEvent): string | null {
     case 'task.result_recorded': return p.error ? `result: ${String(p.error).slice(0, 90)}` : 'result recorded'
     case 'scheduler.task_failed': return `${agent ?? 'builder'} failed: ${String(p.error ?? '').slice(0, 90)}`
     case 'task.validated': return `validators ${p.passed ? 'passed' : 'failed'}`
-    case 'scheduler.run': return `run: ${p.dispatched ?? 0} dispatched, ${p.failed ?? 0} failed`
+    case 'scheduler.run':
+      // The dispatch route records this same event type when scheduleTasks
+      // throws off-request; without this branch the error payload renders as
+      // "run: 0 dispatched, 0 failed" — a failure that reads as an empty
+      // success.
+      if (typeof p.dispatchError === 'string') return `dispatch failed: ${p.dispatchError.slice(0, 90)}`
+      return `run: ${p.dispatched ?? 0} dispatched, ${p.failed ?? 0} failed`
+    // Events recorded by the pipeline but previously invisible in the feed
+    // (describe returned null and the row was filtered out). Each of these is
+    // either a reason the mission stopped or a reaper acting — silence reads
+    // as "nothing is happening" in exactly the situations where it isn't.
+    case 'budget_exceeded': return `budget halt: ${String(p.reason ?? 'cap breached').slice(0, 90)}`
+    case 'planner.rejected': return `planning rejected — ${String(p.reason ?? '').slice(0, 90)}`
+    case 'scheduler.wave_starved': return `starved — ${p.ready ?? '?'} ready task(s) queued behind held leases`
+    case 'scheduler.worktrees_reaped': return `reaped ${Array.isArray(p.taskIds) ? p.taskIds.length : 0} orphaned worktree(s)`
+    case 'coordinator.leases_reaped': return `reaped ${p.count ?? 0} expired lease(s)`
+    case 'coordinator.wave': return `wave: ${p.admitted ?? 0}/${p.ready ?? 0} admitted${p.starved ? ' · starved' : ''}`
+    case 'approval.branch_purged': return `purged rejected branch ${String(p.branch ?? '').replace('golem/task/', '')}`
+    case 'task.mcp': return `mcp: ${Array.isArray(p.granted) ? p.granted.length : 0} granted / ${Array.isArray(p.requested) ? p.requested.length : 0} requested`
+    case 'task.instructions': return `${agent ?? 'builder'} briefed with ${p.chars ?? 0} chars of standing instructions`
     // The landing (Batch 10). Without these the feed went quiet exactly where
     // the mission stops being the pipeline's business and becomes Henry's.
     case 'scheduler.work_preserved': {
@@ -94,7 +113,11 @@ export function HeadAgent({ embedded = false }: { embedded?: boolean }) {
   const [goal, setGoal] = useState('')
   const [starting, setStarting] = useState(false)
   const [dispatching, setDispatching] = useState(false)
+  const [cancelling, setCancelling] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  // Set when the mission detail route fails on first load — distinguishes
+  // "waiting for events…" from "the route is down".
+  const [feedError, setFeedError] = useState<string | null>(null)
   // Set when start() is refused because another mission still holds the repo.
   // createMission allows one active mission per repo, so this is the only way
   // back to a usable front door.
@@ -152,15 +175,26 @@ export function HeadAgent({ embedded = false }: { embedded?: boolean }) {
     if (!missionId) return
     try {
       const res = await fetch(`/api/missions/${missionId}`, { cache: 'no-store' })
-      if (!res.ok || activeIdRef.current !== missionId) return
+      if (!res.ok || activeIdRef.current !== missionId) {
+        // Surface a dead route on the first load, so "waiting for events…"
+        // doesn't masquerade as "everything is fine".
+        if (events.length === 0 && tasks.length === 0) {
+          const body = await res.json().catch(() => ({}))
+          setFeedError(body.error ?? `could not load mission (${res.status})`)
+        }
+        return
+      }
       const data = await res.json()
       setTasks(data.tasks ?? [])
       setEvents(data.events ?? [])
+      setFeedError(null)
       if (data.mission) setMission((m) => (m && data.mission.status !== m.status ? data.mission : m))
-    } catch {
-      /* a dropped poll must not clear the screen Henry is reading */
+    } catch (err) {
+      if (events.length === 0 && tasks.length === 0) {
+        setFeedError(err instanceof Error ? err.message : 'could not load mission')
+      }
     }
-  }, [missionId])
+  }, [missionId, events.length, tasks.length])
 
   useEffect(() => {
     if (!missionId) return
@@ -226,6 +260,29 @@ export function HeadAgent({ embedded = false }: { embedded?: boolean }) {
     }
   }, [mission])
 
+  // The adopted mission can be wedged (failed tasks, dead dispatch, stuck
+  // planning) with no visible way out — the only cancel path used to be the
+  // blockedBy banner after a NEW start was refused. This makes the release
+  // direct: cancel the mission you are looking at, releasing the repo.
+  const cancelMission = useCallback(async () => {
+    if (!mission) return
+    if (!window.confirm(`Cancel mission "${mission.repo}"? Its task branches stay on disk; the repo is released.`)) return
+    setCancelling(true); setError(null)
+    try {
+      const res = await fetch(`/api/missions/${mission.id}/cancel`, { method: 'POST' })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        setError(data.error ?? 'Could not cancel the mission.')
+        return
+      }
+      await refresh()
+    } catch {
+      setError('Network error cancelling the mission.')
+    } finally {
+      setCancelling(false)
+    }
+  }, [mission, refresh])
+
   const feed = events.map((e) => ({ e, text: describe(e) })).filter((x) => x.text)
 
   return (
@@ -290,18 +347,32 @@ export function HeadAgent({ embedded = false }: { embedded?: boolean }) {
                     <p className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground">task graph</p>
                     <StatusBadge label={mission.status} tone={MISSION_TONE[mission.status]} size="sm" />
                   </div>
-                  <button
-                    onClick={dispatch}
-                    disabled={dispatching || tasks.length === 0 || mission.status !== 'running'}
-                    title={
-                      mission.status === 'running'
-                        ? 'Hand the graph to the Scheduler — real builder CLIs, real checkout'
-                        : `Mission is "${mission.status}" — only a planned mission can be dispatched`
-                    }
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-primary/10 px-2.5 py-1.5 font-mono text-[11px] leading-4 text-primary shadow-sm ring-1 ring-primary/20 transition-colors hover:bg-primary/20 disabled:opacity-40"
-                  >
-                    {dispatching ? <Loader2 className="h-3 w-3 animate-spin" /> : <Play className="h-3 w-3" />} dispatch
-                  </button>
+                  <div className="flex items-center gap-2">
+                    <button
+                      onClick={() => void cancelMission()}
+                      disabled={cancelling || TERMINAL_MISSION_STATUSES.includes(mission.status)}
+                      title={
+                        TERMINAL_MISSION_STATUSES.includes(mission.status)
+                          ? `Mission is "${mission.status}" — nothing to cancel`
+                          : 'Cancel this mission — releases the repo so a new mission can start'
+                      }
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-destructive/10 px-2.5 py-1.5 font-mono text-[11px] leading-4 text-destructive shadow-sm ring-1 ring-destructive/25 transition-colors hover:bg-destructive/20 disabled:opacity-40"
+                    >
+                      {cancelling ? <Loader2 className="h-3 w-3 animate-spin" /> : <XCircle className="h-3 w-3" />} cancel
+                    </button>
+                    <button
+                      onClick={dispatch}
+                      disabled={dispatching || tasks.length === 0 || mission.status !== 'running'}
+                      title={
+                        mission.status === 'running'
+                          ? 'Hand the graph to the Scheduler — real builder CLIs, real checkout'
+                          : `Mission is "${mission.status}" — only a planned mission can be dispatched`
+                      }
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-primary/10 px-2.5 py-1.5 font-mono text-[11px] leading-4 text-primary shadow-sm ring-1 ring-primary/20 transition-colors hover:bg-primary/20 disabled:opacity-40"
+                    >
+                      {dispatching ? <Loader2 className="h-3 w-3 animate-spin" /> : <Play className="h-3 w-3" />} dispatch
+                    </button>
+                  </div>
                 </div>
                 <p className="mb-3 font-mono text-[11px] leading-5 text-foreground/80">{mission.goal}</p>
                 <div className="flex flex-col gap-2">
@@ -321,8 +392,11 @@ export function HeadAgent({ embedded = false }: { embedded?: boolean }) {
                   live · mission_events
                 </p>
                 <div ref={feedRef} className="flex flex-col gap-1.5 overflow-y-auto">
-                  {feed.length === 0 && (
+                  {feed.length === 0 && !feedError && (
                     <p className="font-mono text-[11px] leading-5 text-muted-foreground/60">waiting for events…</p>
+                  )}
+                  {feedError && (
+                    <p className="font-mono text-[11px] leading-5 text-destructive">{feedError}</p>
                   )}
                   {feed.map(({ e, text }) => (
                     <motion.div

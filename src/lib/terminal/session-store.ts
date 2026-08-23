@@ -127,3 +127,31 @@ export async function deleteSession(id: string): Promise<void> {
     console.error('[session-store] delete threw:', e)
   }
 }
+
+/**
+ * Sweep exited durable rows that no running lambda still holds in its
+ * in-memory map. The reaper (B-01) already cleans rows it knows about;
+ * this catches the rest — rows from functions that died before their
+ * reaper ran, leaving exited=true rows forever with no one to claim them.
+ *
+ * Runs best-effort: a missing table or DB outage just means the sweep is
+ * deferred to the next reaper tick. No caller depends on it.
+ */
+export async function sweepExitedSessions(olderThanDays: number = 7): Promise<number> {
+  try {
+    const cutoff = new Date(Date.now() - olderThanDays * 24 * 60 * 60 * 1000).toISOString()
+    const { error, count } = await supabase
+      .from('cloud_terminal_sessions')
+      .delete({ count: 'exact' })
+      .eq('exited', true)
+      .lt('last_active_at', cutoff)
+    logIfReal('sweep', error)
+    if (count && count > 0) {
+      console.error(`[session-store] swept ${count} exited session row(s) older than ${olderThanDays}d`)
+    }
+    return count ?? 0
+  } catch (e) {
+    console.error('[session-store] sweep threw:', e)
+    return 0
+  }
+}

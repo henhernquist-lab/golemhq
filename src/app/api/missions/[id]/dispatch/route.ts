@@ -86,7 +86,24 @@ export async function POST(req: Request, ctx: RouteCtx) {
     // set, once the merge actually moves the target.
     try {
       const [tasks, events] = await Promise.all([listTasks(id), listEvents(id, 500)])
-      if (tasks.length === 0 || !tasks.every((t) => t.status === 'complete')) return
+      if (tasks.length === 0) return
+      // A failed task can never become complete (no auto-retry), so the
+      // every(complete) check below would leave the mission 'running' forever,
+      // holding the repo with no way out but the blockedBy cancel button on a
+      // NEW start attempt. That is the door-jam this closes: the moment a wave
+      // settles with any failure, the mission is over — release the repo so
+      // Henry can fix and start fresh. The failed task's reason is already in
+      // the event stream (scheduler.task_failed).
+      const failed = tasks.filter((t) => t.status === 'failed')
+      if (failed.length > 0) {
+        await updateMissionStatus(id, 'failed', {
+          failedTasks: failed.length,
+          completedTasks: tasks.filter((t) => t.status === 'complete').length,
+          reason: `${failed.length} task(s) failed — the mission cannot complete; start a new mission to retry`,
+        })
+        return
+      }
+      if (!tasks.every((t) => t.status === 'complete')) return
       // A task that wrote nothing leaves a clean worktree and no branch, so
       // there is nothing to approve and holding the repo open for a decision
       // that has no subject would jam the door again.
