@@ -193,20 +193,27 @@ on something else, and each was confirmed by running it, not by reading it.
 
 ---
 
+### B-22 · Agency write controls fail if OWNER_EMAIL is unset in the deploy env — and runAudit was inconsistent on error surfacing
+- **Status:** [x] for the fetch-json part (`af7035d`); [ ] the env part needs Henry
+- **Verdict:** CONFIRMED (code trace)
+- **Where:** `src/components/agency/agency-workspace.tsx` + every Agency write route gated by `requireHenryOwner()`
+- **Failure scenario:** All Agency writes — hire, edit, fire, pause/resume, model change, audit — go through routes gated by `requireHenryOwner()`. With `OWNER_EMAIL` unset every write returns the same 403 while the cards render normally, so controls look usable but silently fail (`E2E_EMAIL` is NOT `OWNER_EMAIL`). Separately, `runAudit` was the one handler in the file reading `res.json()` before `res.ok`, so an HTML error would surface a JSON parse error instead of the real reason.
+- **Fix:** `runAudit` now uses `parseJsonResponse` like load/toggle/changeModel/fire (`af7035d`). Env part cannot be fixed in code — verify `OWNER_EMAIL` in the deployed env; a boot-time warn (like `model-key-format.ts`) is a worthwhile follow-up.
+
 ## Fix these first
 
-The original 13 are all fixed in git. What is left is almost entirely **not code**.
+The original 13 are all fixed in git. **B-20** and the **B-12/B-21 housekeeping** landed on `fix/bugs-top5` (B-20 verified by `scripts/verify-b20-ungrounded.mjs`). What is left is almost entirely **not code**, ordered by how much it would change whether the running app is trustworthy — especially the Agency roster, which is otherwise in good shape (its fetch-json handling was made consistent in `af7035d`).
 
-1. **B-18 — merge something.** 26 commits across 6 branches, none on main. Every fix below this line is already written and none of it is running. This is now the single highest-value action.
-2. **B-15 — re-issue `GEMINI_API_KEY`.** One env var. Brings back the documented quality anchor and takes the registry from 2 live models to 3. Cannot be done in code.
-3. **B-19 — apply the three migrations.** Batch 11's gate runs degraded without one, Batch 12 has no version history without another, and B-16 keeps the Sprite and Codespace mutually exclusive until the third lands.
-4. **B-20 — ungrounded planning.** Plans are being written with zero repo context and the feed renders it as success.
-5. **B-12 / B-21 — housekeeping.** Gitignore `graphify-out/`, decide on `tsconfig.golem-validate.json`, reclaim the 1.1G `.next`.
+1. **B-18 — merge something.** 26+ commits across 6+ branches, none on main. Every fix below this line is already written and none of it is running. Single highest-value action; without it the Agency and everything else still ship the pre-fix behaviour.
+2. **B-19 — apply the three migrations.** `20260823020000_agent_detections_per_host.sql` (B-16) matters most for the Agency: until it lands, the Sprite and Codespace are mutually exclusive for dispatch, and the roster can show an agent "absent" on the host you're viewing though it's installed on the other. The other two (Batch 11 approval gate, Batch 12 instruction history) run degraded without theirs.
+3. **B-15 — re-issue `GEMINI_API_KEY`.** The key is `AQ.Ab8…` (not `AIza…`), so the quality anchor 401s. One env var, cannot be done in code.
+4. **Verify `OWNER_EMAIL` is set in the deploy env.** Every Agency write — hire, edit, fire, pause/resume, model change, audit — is owner-gated via `requireHenryOwner()`. If it's unset, all those buttons 403 identically while the cards read normally. Check it before trusting any Agency control.
+5. **Run one functional-audit pass across the Layer-2 roster.** Agency "functional status" is honest and starts as "not audited"; one click per CLI badge turns it into a real working/broken/absent verdict — the fastest way to surface which CLIs are genuinely runnable on this host (and any B-16 host confusion).
 
 ## Notes
 
 - **Verification:** Audit findings were confirmed by code trace, not live browser/backend reproduction. Run the paired repro before closing any item. B-01/B-02 were additionally verified at the store level (B-02 with the exact dispatch predicate; B-01 traced against `killSession`'s kill path). B-01's tradeoff — remote-killing on reap ends long-idle reattach for sessions idle >30 min with no listeners — was flagged and Henry chose remote kill.
-- **Environment:** `/` is at **99% disk usage** (30G used / 600M free) — the documented precondition for `.env.local` truncation is currently met. Free space before any large install.
+- **Environment:** `/` recovered to **95% (1.7G free before, 1.9G after** reclaiming `/workspaces/enry.agent/.next`**)** — below the truncation threshold now, but keep an eye on it before any large install. `graphify-out/` is gitignored; `tsconfig.golem-validate.json` is left alone (it's the runtime temp `validator.ts` generates).
 - **Patterns this codebase recurs on** (check for these when adding new findings):
   1. Silent failures — errors/refusals/empties swallowed instead of surfaced (see B-03, B-04, B-05, B-08).
   2. State door-jams — resource acquired but not released on the error path, no cancel affordance (see B-02).
