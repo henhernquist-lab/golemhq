@@ -71,7 +71,26 @@ function describe(event: MissionEvent): string | null {
     case 'task.result_recorded': return p.error ? `result: ${String(p.error).slice(0, 90)}` : 'result recorded'
     case 'scheduler.task_failed': return `${agent ?? 'builder'} failed: ${String(p.error ?? '').slice(0, 90)}`
     case 'task.validated': return `validators ${p.passed ? 'passed' : 'failed'}`
-    case 'scheduler.run': return `run: ${p.dispatched ?? 0} dispatched, ${p.failed ?? 0} failed`
+    case 'scheduler.run':
+      // The dispatch route records this same event type when scheduleTasks
+      // throws off-request; without this branch the error payload renders as
+      // "run: 0 dispatched, 0 failed" — a failure that reads as an empty
+      // success.
+      if (typeof p.dispatchError === 'string') return `dispatch failed: ${p.dispatchError.slice(0, 90)}`
+      return `run: ${p.dispatched ?? 0} dispatched, ${p.failed ?? 0} failed`
+    // Events recorded by the pipeline but previously invisible in the feed
+    // (describe returned null and the row was filtered out). Each of these is
+    // either a reason the mission stopped or a reaper acting — silence reads
+    // as "nothing is happening" in exactly the situations where it isn't.
+    case 'budget_exceeded': return `budget halt: ${String(p.reason ?? 'cap breached').slice(0, 90)}`
+    case 'planner.rejected': return `planning rejected — ${String(p.reason ?? '').slice(0, 90)}`
+    case 'scheduler.wave_starved': return `starved — ${p.ready ?? '?'} ready task(s) queued behind held leases`
+    case 'scheduler.worktrees_reaped': return `reaped ${Array.isArray(p.taskIds) ? p.taskIds.length : 0} orphaned worktree(s)`
+    case 'coordinator.leases_reaped': return `reaped ${p.count ?? 0} expired lease(s)`
+    case 'coordinator.wave': return `wave: ${p.admitted ?? 0}/${p.ready ?? 0} admitted${p.starved ? ' · starved' : ''}`
+    case 'approval.branch_purged': return `purged rejected branch ${String(p.branch ?? '').replace('golem/task/', '')}`
+    case 'task.mcp': return `mcp: ${Array.isArray(p.granted) ? p.granted.length : 0} granted / ${Array.isArray(p.requested) ? p.requested.length : 0} requested`
+    case 'task.instructions': return `${agent ?? 'builder'} briefed with ${p.chars ?? 0} chars of standing instructions`
     // The landing (Batch 10). Without these the feed went quiet exactly where
     // the mission stops being the pipeline's business and becomes Henry's.
     case 'scheduler.work_preserved': {
