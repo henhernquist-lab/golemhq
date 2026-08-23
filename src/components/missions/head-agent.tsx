@@ -115,6 +115,9 @@ export function HeadAgent({ embedded = false }: { embedded?: boolean }) {
   const [dispatching, setDispatching] = useState(false)
   const [cancelling, setCancelling] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  // Set when the mission detail route fails on first load — distinguishes
+  // "waiting for events…" from "the route is down".
+  const [feedError, setFeedError] = useState<string | null>(null)
   // Set when start() is refused because another mission still holds the repo.
   // createMission allows one active mission per repo, so this is the only way
   // back to a usable front door.
@@ -172,15 +175,26 @@ export function HeadAgent({ embedded = false }: { embedded?: boolean }) {
     if (!missionId) return
     try {
       const res = await fetch(`/api/missions/${missionId}`, { cache: 'no-store' })
-      if (!res.ok || activeIdRef.current !== missionId) return
+      if (!res.ok || activeIdRef.current !== missionId) {
+        // Surface a dead route on the first load, so "waiting for events…"
+        // doesn't masquerade as "everything is fine".
+        if (events.length === 0 && tasks.length === 0) {
+          const body = await res.json().catch(() => ({}))
+          setFeedError(body.error ?? `could not load mission (${res.status})`)
+        }
+        return
+      }
       const data = await res.json()
       setTasks(data.tasks ?? [])
       setEvents(data.events ?? [])
+      setFeedError(null)
       if (data.mission) setMission((m) => (m && data.mission.status !== m.status ? data.mission : m))
-    } catch {
-      /* a dropped poll must not clear the screen Henry is reading */
+    } catch (err) {
+      if (events.length === 0 && tasks.length === 0) {
+        setFeedError(err instanceof Error ? err.message : 'could not load mission')
+      }
     }
-  }, [missionId])
+  }, [missionId, events.length, tasks.length])
 
   useEffect(() => {
     if (!missionId) return
@@ -378,8 +392,11 @@ export function HeadAgent({ embedded = false }: { embedded?: boolean }) {
                   live · mission_events
                 </p>
                 <div ref={feedRef} className="flex flex-col gap-1.5 overflow-y-auto">
-                  {feed.length === 0 && (
+                  {feed.length === 0 && !feedError && (
                     <p className="font-mono text-[11px] leading-5 text-muted-foreground/60">waiting for events…</p>
+                  )}
+                  {feedError && (
+                    <p className="font-mono text-[11px] leading-5 text-destructive">{feedError}</p>
                   )}
                   {feed.map(({ e, text }) => (
                     <motion.div

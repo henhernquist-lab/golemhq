@@ -7,6 +7,7 @@ import {
   touchSession,
   markExited,
   deleteSession as deleteStoredSession,
+  sweepExitedSessions,
 } from './session-store'
 
 // Cloud-terminal session manager — the deployed counterpart to pty-manager.ts.
@@ -619,6 +620,7 @@ export function getScrollback(id: string): string {
 // backstop for the long-lived Codespace path and for leaked orphan sessions.
 
 let reaperTimer: NodeJS.Timeout | null = null
+let sweepTicks = 0
 
 function reap() {
   const now = Date.now()
@@ -645,6 +647,15 @@ function reap() {
         /* best-effort — the map entry is dropped either way */
       })
     }
+  }
+
+  // Periodic durable-row sweep: cleans exited rows from functions that died
+  // before their reaper ran. The map-based cleanup above only handles rows this
+  // instance knows about; orphan rows from dead lambdas accumulate indefinitely
+  // without a backstop. Throttled to once per hour (every 12th 5-min tick).
+  sweepTicks = (sweepTicks + 1) % 12
+  if (sweepTicks === 0) {
+    void sweepExitedSessions(7).catch(() => { /* best-effort */ })
   }
 }
 

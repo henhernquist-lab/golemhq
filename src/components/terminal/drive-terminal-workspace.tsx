@@ -296,6 +296,9 @@ export const DriveTerminalWorkspace = forwardRef<DriveTerminalWorkspaceHandle, {
   const [clearSignals, setClearSignals] = useState<Record<string, number>>({})
   const [status, setStatus] = useState<Record<string, 'idle' | 'active'>>({})
   const [fullscreen, setFullscreen] = useState(false)
+  // Surfaced to the user; dismissed after 10 s so a transient failure
+  // (SIGWINCH settle, backend restart) doesn't leave a permanent scar.
+  const [terminalError, setTerminalError] = useState<string | null>(null)
 
   const recordById = useMemo(() => new Map(records.map((record) => [record.id, record])), [records])
   const focusedPane = useMemo(() => findPane(layout, focusedPaneId ?? '') ?? firstPane(layout), [focusedPaneId, layout])
@@ -367,6 +370,13 @@ export const DriveTerminalWorkspace = forwardRef<DriveTerminalWorkspaceHandle, {
 
   useEffect(() => { onCountChange?.(records.length) }, [onCountChange, records.length])
 
+  // Auto-dismiss terminal errors after 10 s.
+  useEffect(() => {
+    if (!terminalError) return
+    const timer = setTimeout(() => setTerminalError(null), 10_000)
+    return () => clearTimeout(timer)
+  }, [terminalError])
+
   useEffect(() => {
     if (!hydrated) return
     try {
@@ -390,6 +400,7 @@ export const DriveTerminalWorkspace = forwardRef<DriveTerminalWorkspaceHandle, {
       setFocusedPaneId(newPaneId ?? targetPaneId)
     } catch (error) {
       console.error('[drive terminals] create failed:', error)
+      setTerminalError(error instanceof Error ? error.message : 'could not create terminal')
     }
   }, [focusedPane, layout])
 
@@ -403,7 +414,10 @@ export const DriveTerminalWorkspace = forwardRef<DriveTerminalWorkspaceHandle, {
     const nextLayout = removeTerminal(layout, id)
     setLayout(nextLayout)
     if (focusedPaneId && !findPane(nextLayout, focusedPaneId)) setFocusedPaneId(firstPane(nextLayout)?.id ?? null)
-    void fetch(`/api/terminal/pty/${encodeURIComponent(id)}`, { method: 'DELETE' }).catch(() => {})
+    void fetch(`/api/terminal/pty/${encodeURIComponent(id)}`, { method: 'DELETE' }).catch((error) => {
+      console.error('[drive terminals] close failed:', error)
+      setTerminalError('could not close terminal — session may still be running')
+    })
   }, [focusedPaneId, layout, recordById])
 
   const closePane = useCallback((paneId: string) => {
@@ -470,6 +484,7 @@ export const DriveTerminalWorkspace = forwardRef<DriveTerminalWorkspaceHandle, {
       })
     } catch (error) {
       console.error('[drive terminals] restart failed:', error)
+      setTerminalError(error instanceof Error ? error.message : 'could not restart terminal')
     }
   }, [recordById])
 
@@ -715,6 +730,12 @@ export const DriveTerminalWorkspace = forwardRef<DriveTerminalWorkspaceHandle, {
   if (records.length === 0) {
     return (
       <div className="flex min-h-0 min-w-0 flex-1 flex-col border-l border-border bg-[#0a0b0d]">
+        {terminalError && (
+          <div className="mx-3 mt-2 flex items-start gap-2 rounded-lg bg-destructive/10 px-3 py-2 font-mono text-[11px] leading-5 text-destructive shadow-sm ring-1 ring-destructive/20">
+            <span className="flex-1">{terminalError}</span>
+            <button onClick={() => setTerminalError(null)} className="flex-shrink-0 text-destructive/60 hover:text-destructive"><X className="h-3 w-3" /></button>
+          </div>
+        )}
         <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-4 px-6">
           <TerminalSquare className="h-8 w-8 text-primary/30" />
           <div className="text-center"><p className="font-mono text-[11px] uppercase tracking-widest text-muted-foreground/70">Command Workspace</p><p className="mt-1 max-w-[320px] font-mono text-[10px] leading-relaxed text-muted-foreground/40">New Terminal opens a tab. Use V/H or Split to create a pane. All sessions are real PTYs.</p></div>
@@ -733,6 +754,12 @@ export const DriveTerminalWorkspace = forwardRef<DriveTerminalWorkspaceHandle, {
         fullscreen ? 'fixed inset-0 z-50 h-screen w-screen' : 'flex-1 border-l border-border'
       }`}
     >
+      {terminalError && (
+        <div className="mx-3 mt-2 flex items-start gap-2 rounded-lg bg-destructive/10 px-3 py-2 font-mono text-[11px] leading-5 text-destructive shadow-sm ring-1 ring-destructive/20">
+          <span className="flex-1">{terminalError}</span>
+          <button onClick={() => setTerminalError(null)} className="flex-shrink-0 text-destructive/60 hover:text-destructive"><X className="h-3 w-3" /></button>
+        </div>
+      )}
       <div className="flex min-h-8 shrink-0 items-center gap-1 border-b border-border bg-surface-secondary px-1.5">
         <TerminalSquare className="ml-1 h-3.5 w-3.5 text-primary" />
         <span className="mr-2 font-mono text-[9px] uppercase tracking-wider text-muted-foreground/60">Command Workspace</span>

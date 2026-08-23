@@ -58,7 +58,7 @@ relevant severity group.
 - **Fix direction:** Mirror forge's `!res.ok` handling (parse body, push an `error` line with the real message).
 
 ### B-05 · Missions mission-detail failures render as "no tasks on this mission" — dead route masquerades as empty
-- **Status:** [ ]
+- **Status:** [x] (fixed on `fix/bugs-top5`)
 - **Verdict:** CONFIRMED
 - **Where:** `src/components/missions/missions-workspace.tsx:108-118` (`loadMission`)
 - **Failure scenario:** `if (!res.ok) return` with an empty `catch` keeps last-known — fine for polls — but on the **first** load there is no last-known, so a 500 on `/api/missions/[id]` (e.g. missing migration, DB hiccup) leaves `tasks=[]` and renders "no tasks on this mission" with **no error banner** (the `error` state is only fed by `loadList`). Same silent-first-load in `head-agent.tsx:167-176` (`refresh` returns on `!res.ok`) and `:131-135` (`adopt` returns on `!res.ok`) — Command tab shows "waiting for events…" forever.
@@ -74,7 +74,7 @@ relevant severity group.
 - **Fix direction:** Restore the file from `git show 8bfb859:…` and commit; don't leave the empty file in the tree.
 
 ### B-07 · Drive terminal create/restart/close failures are console-only — buttons silently do nothing, and a failed close leaks the remote session
-- **Status:** [ ]
+- **Status:** [x] (fixed on `fix/bugs-top5`)
 - **Verdict:** CONFIRMED
 - **Where:** `src/components/terminal/drive-terminal-workspace.tsx:336-344` (`createTerminal` catch → `console.error`), `:458-466` (`restartTerminal`), `:400-406` (`closeTerminal` — DELETE `.catch(() => {})`)
 - **Failure scenario:** If `/api/terminal/pty` fails (SPRITES_TOKEN unset on prod, backend down), "New Terminal" does nothing with no user-visible error — the "buttons do nothing" dev-server-death pattern. Worse, if the DELETE on close fails, the tab disappears but the session stays alive on the Sprite, and nothing in the UI ever retries it — combined with B-01 it's a second leak path.
@@ -82,7 +82,7 @@ relevant severity group.
 - **Fix direction:** Surface a banner on create/restart failure; on close-DELETE failure, retry or surface "session still running".
 
 ### B-08 · ApprovalGate's first-load failure silently vanishes
-- **Status:** [ ]
+- **Status:** [x] (fixed in `e106420`)
 - **Verdict:** CONFIRMED
 - **Where:** `src/components/missions/approval-gate.tsx:84-98` (`load` catch → keep last-known; `approval` stays null, `error` stays null)
 - **Failure scenario:** On the first poll, a network throw leaves `approval=null`, `error=null` → `rows.length === 0 && !error` → component returns `null`. A dead approval route (e.g. `GOLEM_REPO_ROOT` missing → 503 on GET) renders as *no gate at all* — indistinguishable from "nothing to approve", on a mission that may be sitting at `awaiting_approval` with work on branches.
@@ -101,25 +101,25 @@ relevant severity group.
 - **Fix direction:** Error line on both.
 
 ### B-10 · HTML error pages parsed as JSON → misleading error strings
-- **Status:** [ ]
+- **Status:** [x] (fixed on `fix/bugs-top5`)
 - **Verdict:** SUSPECTED
 - **Where:** `src/components/agency/agency-workspace.tsx:135-139` and `missions-workspace.tsx:87-95` call `res.json()` **before** checking `res.ok` (contrary to the fetch-json rule in AGENTS.md §4).
 - **Failure scenario:** A platform HTML 500 makes `.json()` throw `Unexpected token '<'…`, so the error banner shows a JSON parse error instead of the real cause.
 - **Fix direction:** Check `Content-Type` / `res.ok` before `.json()` (use `fetch-json.ts`).
 
 ### B-11 · `cloud_terminal_sessions` rows accumulate forever
-- **Status:** [ ]
+- **Status:** [x] (fixed on `fix/bugs-top5`)
 - **Verdict:** CONFIRMED
-- **Where:** `src/lib/terminal/session-store.ts` — `markExited` sets a flag; nothing ever deletes or GCs rows; the reaper drops map entries but not rows.
+- **Where:** `src/lib/terminal/session-store.ts` — `markExited` sets a flag; the reaper (B-01) now cleans rows it knows about, but rows from dead lambdas still accumulate.
 - **Failure scenario:** Per-lambda rehydrate does `loadSession` on every row hit; dead rows linger indefinitely (with `exited=true` they're inert but uncollectable).
-- **Fix direction:** Delete rows on reaper kill / a periodic sweep of `exited` rows older than N days.
+- **Fix direction:** Added `sweepExitedSessions(olderThanDays)` to session-store — deletes `exited=true` rows with `last_active_at` older than N days. The sprite-manager reaper calls it once per hour (every 12th 5-min tick), catching orphan rows from dead lambdas the in-memory reaper never saw.
 
 ### B-12 · Uncommitted leftover work in the working tree
-- **Status:** [ ]
+- **Status:** [x] (already committed — all files listed in the original audit were tracked by `c13f470`; nothing remains untracked)
 - **Verdict:** CONFIRMED
-- **Where:** Untracked: `src/app/api/uptime/`, `src/app/api/version/`, `tests/uptime.spec.ts`, `tsconfig.golem-validate.json`, 10× `scripts/tmp-*.mjs`.
-- **Failure scenario:** `/api/uptime` is referenced by `tests/uptime.spec.ts` and head-agent's placeholder text, but is untracked — a clean checkout fails the uptime spec and 404s the route. Also `tsconfig.golem-validate.json` is untracked while production tsconfigs reference the cancel route.
-- **Fix direction:** Commit or remove; don't leave features as untracked files.
+- **Where:** Untracked at time of audit: `src/app/api/uptime/`, `src/app/api/version/`, `tests/uptime.spec.ts`, `tsconfig.golem-validate.json`, `scripts/tmp-*.mjs`.
+- **Failure scenario:** `/api/uptime` is referenced by `tests/uptime.spec.ts` and head-agent's placeholder text, but is untracked — a clean checkout fails the uptime spec and 404s the route.
+- **Fix direction:** All files now committed; nothing left untracked.
 
 ### B-13 · Agency "one pass over the event stream" comment overstates
 - **Status:** [ ]
@@ -137,8 +137,14 @@ relevant severity group.
 ~~3. **B-03 — Invisible failure reasons in the Command feed.**~~ ✅ `811f2aa`
 ~~4. **B-06 — Restore the emptied org-chart migration.**~~ ✅ restored (working tree matches HEAD)
 ~~5. **B-04 — agent-cockpit's missing `!res.ok`.**~~ ✅ `7753579`
+~~6. **B-05 — Mission detail failures render as "no tasks".**~~ ✅ (this session)
+~~7. **B-07 — Drive terminal failures are console-only.**~~ ✅ (this session)
+~~8. **B-08 — ApprovalGate first-load vanishes.**~~ ✅ `e106420`
+~~9. **B-10 — HTML error pages parsed as JSON.**~~ ✅ (this session)
+~~10. **B-11 — cloud_terminal_sessions rows accumulate forever.**~~ ✅ (this session)
+~~11. **B-12 — Uncommitted leftover work.**~~ ✅ (already committed)
 
-All five fixed on branch `fix/bugs-top5` (local only, not pushed). Next candidates: **B-05** (dead route → "no tasks"), **B-07** (Drive close-failure leak), **B-08** (ApprovalGate first-load vanishes).
+All eleven fixed on branch `fix/bugs-top5` (local only, not pushed). Next candidates: **B-09** (Forge `.enryrules` save failure invisible), **B-13** (already fixed in `f61d71e`).
 
 ---
 
