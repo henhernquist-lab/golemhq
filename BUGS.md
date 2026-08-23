@@ -179,14 +179,14 @@ on something else, and each was confirmed by running it, not by reading it.
 - `20260823020000_agent_detections_per_host.sql` (`feat/multi-host-dispatch`) — B-16 above
 
 ### B-20 · Planner runs unground when repo context times out
-- **Status:** [ ] untouched
-- **Verdict:** CONFIRMED (observed live)
-- **Where:** `src/lib/missions/repo-context.ts` via `planner.context`
+- **Status:** [x] (fixed — degraded plan now visibly marked in the feed + a persistent banner; verified by `scripts/verify-b20-ungrounded.mjs`)
+- **Verdict:** CONFIRMED (observed live + reproduced)
+- **Where:** `src/lib/missions/repo-context.ts` via `planner.context`, rendered in `src/components/missions/head-agent.tsx`
 - **Failure scenario:** A real mission recorded `planner.context {"chars":0,"warning":"repo context unavailable: timed out"}` and planned anyway. Degrading rather than failing is the right call and it is recorded honestly, but the plan was written with zero grounding in the repo and the Command feed renders that event as "read repo context (no manifest)" — which reads like success.
-- **Fix direction:** render the warning in `describe()`; consider a retry before giving up.
+- **Fix:** Option (b) — degrade-and-mark, not hard-fail, because ungrounded planning is deliberately allowed (on Vercel there is no repo on disk at all, so hard-failing would make the pipeline unusable, not safer). Event→line description moved to a pure, testable module `src/lib/missions/event-describe.ts`: the `planner.context` case now renders `planned WITHOUT repo context — <reason>` (warning-toned in the feed) only when a warning is present, and a grounded plan still reads `read repo context (<manifest>)`. `planningGroundingWarning()` derives the same reason from the stored `planner.context` event, surfaced as a persistent banner on the task-graph card so a degraded plan is never mistaken for grounded — the banner and the feed share one source and cannot disagree. No retry added: a genuine unavailability is not fixed by paying 45 more seconds; the warning is the honest signal.
 
 ### B-21 · Disk hit 100% mid-session and broke git
-- **Status:** [~] (freed to ~1.8G by clearing regenerable `.next` caches in worktrees)
+- **Status:** [x] (B-21 disk pressure eased — `/` was already at 95% (1.7G free) before this pass; reclaimed `/workspaces/enry.agent/.next` (199M → 1.9G free) with no `next` process running and a prior B-21 pass having already cleared most of the 1.1G. `graphify-out/` added to `.gitignore`.)
 - **Verdict:** CONFIRMED
 - **Failure scenario:** `git stash` failed with `fatal: … index.lock write error. Out of diskspace`, leaving a stale lock. This is the documented precondition for the `.env.local` truncation incident. Verified afterwards: `git fsck` clean, `.env.local` intact.
 - **Fix direction:** `/workspaces/enry.agent/.next` is 1.1G and was left alone in case another session was using it. `graphify-out/` is also unignored (B-12).
