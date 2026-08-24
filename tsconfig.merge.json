@@ -12,6 +12,7 @@
     "src/components/missions/head-agent.tsx",
     "src/components/missions/missions-workspace.tsx",
     "src/lib/missions/store.ts",
+    "src/lib/missions/event-describe.ts",
     "src/lib/missions/scheduler.ts",
     "src/lib/terminal/sprite-manager.ts",
     "src/app/api/missions/start/route.ts",

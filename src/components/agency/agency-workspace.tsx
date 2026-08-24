@@ -397,9 +397,13 @@ export function AgencyWorkspace({ embedded = false }: { embedded?: boolean }) {
     setError(null)
     try {
       const res = await fetch(`/api/missions/agents/${agent.id}/audit`, { method: 'POST' })
-      const data = await res.json()
-      if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`)
-      setAgents((prev) => prev.map((a) => (a.id === agent.id ? { ...a, audit: data.audit } : a)))
+      // Same contract as load/toggle/changeModel/delete in this file: check
+      // ok/Content-Type through parseJsonResponse before touching .json(), so
+      // a platform HTML error surfaces its real reason instead of a JSON parse
+      // error. The audit route answers `{ audit }` on success.
+      const parsed = await parseJsonResponse<{ audit?: AuditView }>(res)
+      if (!parsed.ok) throw new Error(parsed.message)
+      setAgents((prev) => prev.map((a) => (a.id === agent.id ? { ...a, audit: parsed.data.audit ?? null } : a)))
     } catch (err) {
       setError(err instanceof Error ? err.message : 'audit failed')
     } finally {

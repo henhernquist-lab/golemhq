@@ -47,6 +47,29 @@ export interface ActivityConfig {
   standing: boolean
 }
 
+/**
+ * VisualState — what the CHARACTER renders, interpreted from the
+ * (activity, stationId) pair the workspace pipeline sets. This is the
+ * read side of Agent 1's visual-state contract:
+ *
+ *   WorkspacePhase ─phaseToRoomEvent()→ RoomEvent ─EVENT_ACTIVITY_MAP→
+ *   (activity, station) ─getVisualState()→ VisualState ──▶ pose + emissives
+ *
+ * The distinction the raw activity can't express alone: THINKING is
+ * 'thinking' at the desk; PLANNING is 'thinking' at the whiteboard —
+ * exactly how the derived phases route them.
+ */
+export type VisualState =
+  | 'idle'
+  | 'thinking'
+  | 'planning'
+  | 'coding'
+  | 'running'
+  | 'waiting'
+  | 'success'
+  | 'error'
+  | 'walking'
+
 // ── Station System ─────────────────────────────────────────────────
 
 /** An interaction point in the room the character can walk to and work at. */
@@ -80,6 +103,7 @@ export type RoomEventType =
   | 'lab.evolving'
   | 'memory.storing'
   | 'system.idle'
+  | 'system.waiting'
   | 'system.error'
 
 export interface RoomEvent {
