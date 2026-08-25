@@ -19,6 +19,7 @@ import { ThinkingTrace } from '@/components/thinking-trace'
 import { CompactionIndicator } from '@/components/compaction-indicator'
 import { SKILLS as ALL_SKILLS, detectSkillInvocation, buildMultiSkillPrompt } from '@/lib/skills/registry'
 import { classifyTaskComplexity, autoSelectForComplexity } from '@/lib/drive/auto-select'
+import { pushWorkspacePhase } from '@/lib/workspace-state'
 import { DriveSteps, type DriveStep } from '@/components/drive-steps'
 import { RouterExplanation } from '@/components/router/router-explanation'
 import { WorkspaceShell } from '@/components/workspace/workspace-shell'
@@ -686,6 +687,11 @@ export default function AgentPage() {
         return
       }
       setRunning(true)
+      // Tell the Atelier immediately — its poll would confirm within ~6s,
+      // but this removes the gap between "run started here" and the scene
+      // reacting. The push expires on its own; a real derived error or idle
+      // always wins once it lapses.
+      pushWorkspacePhase('coding')
       const controller = new AbortController()
       abortRef.current = controller
       try {
@@ -1145,7 +1151,7 @@ USER REQUEST: ${userText}`
           {/* See Golem — opens The Atelier with this surface's live context:
               whether a run is going */}
           <Link
-            href={`/room?from=drive&state=${running ? 'working' : 'idle'}`}
+            href={`/atelier?from=drive&state=${running ? 'working' : 'idle'}`}
             title="Watch Golem work in The Atelier"
             className="flex items-center gap-1 font-mono text-[10px] text-muted-foreground transition-colors hover:text-primary"
           >

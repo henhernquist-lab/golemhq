@@ -50,6 +50,10 @@ function createInitialWalkState(): WalkState {
   }
 }
 
+// Scratch direction vector — hoisted so tick() allocates nothing per frame
+// while walking. Single-threaded frame loop; not read across ticks.
+const scratchDirection = new THREE.Vector3()
+
 /**
  * useWalkingController — creates a reusable walking controller.
  * Returns a handle with imperative methods for movement.
@@ -127,7 +131,7 @@ export function useWalkingController(): WalkingControllerHandle {
     }
 
     // Direction toward destination
-    const direction = new THREE.Vector3()
+    const direction = scratchDirection
     direction.subVectors(dest, currentPos)
     direction.normalize()
 

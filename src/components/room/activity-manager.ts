@@ -1,72 +1,78 @@
-import { useRef, useCallback, useEffect } from 'react'
+import { useRef, useCallback } from 'react'
 import * as THREE from 'three'
 import type { RoomStore } from './room-state'
 import type { Activity, Station, RoomEventType } from './types'
-import { ACTIVITY_CONFIG, EVENT_ACTIVITY_MAP, STATIONS } from './constants'
+import { EVENT_ACTIVITY_MAP, STATIONS } from './constants'
 import type { WalkingControllerHandle } from './walking-controller'
+import { getWorkspaceSnapshot } from '../../lib/workspace-state'
+import { phaseToRoomEvent } from './workspace-sync'
 
 // ───────────────────────────────────────────────────────────────────
-// ActivityManager — drives character activities from events + timeline.
+// ActivityManager — drives character activities from real workspace state.
 //
 // The manager:
-//   1. Receives room events (drive.editing, drive.testing, etc.)
-//   2. Maps events to activities + stations
-//   3. When an activity requires a different station, commands the
-//      walking controller to walk there first, then transitions
-//   4. Runs a background timeline that generates organic activity
-//      changes when no real events are arriving (mocked events)
-//   5. Never hardcodes animation logic — it only sets the activity
-//      and station; the character component interprets the pose
-//
-// Future: real events from Drive/Cruise/Chat will replace the mocked
-// timeline. The manager's interface won't change.
+//   1. Reads WorkspaceState (src/lib/workspace-state.ts) — the shared,
+//      poll-driven view of what Golem HQ is actually doing. It runs no
+//      fetches of its own; the store polls /api/agency, /api/missions and
+//      /api/activity/recent exactly once for every consumer.
+//   2. Maps the derived phase (idle/thinking/planning/coding/running/
+//      waiting/success/error) onto room events via phaseToRoomEvent().
+//   3. When an activity requires a different station, commands the walking
+//      controller to walk there first, then transitions.
+//   4. Honors an entry seed (seedEntry): a "See Golem" handoff carries the
+//      opening surface's run state. The seed holds the working pose only
+//      while real data has nothing stronger to say (derived idle) and only
+//      until its TTL expires — reality always wins eventually, and a real
+//      derived error beats the seed immediately.
+//   5. Never hardcodes animation logic — it only sets the activity and
+//      station; the character component interprets the pose.
 // ───────────────────────────────────────────────────────────────────
 
+/** How long a See-Golem entry seed can hold off a derived idle, in seconds. */
+const ENTRY_SEED_SECONDS = 90
+
 export interface ActivityManagerHandle {
-  /** Dispatch a room event. */
+  /** Dispatch a room event directly. */
   dispatch: (eventType: RoomEventType) => void
   /** Per-frame update — call from useFrame. */
   tick: (delta: number) => void
-  /** Start polling /api/activity/recent and reflecting real state. */
-  startAmbientSync: () => void
-  /** Stop ambient polling — used when a "See Golem" entry (?from=) takes over. */
-  stopAmbientSync: () => void
+  /**
+   * Seed the manager with the entry context of a "See Golem" handoff
+   * (?from=&state=working). Holds that event against a derived idle until
+   * the TTL lapses; any non-idle or error derivation overrides it sooner.
+   */
+  seedEntry: (eventType: RoomEventType, seconds?: number) => void
 }
 
 function pickRandom<T>(arr: T[]): T {
   return arr[Math.floor(Math.random() * arr.length)]
 }
 
-/** How often ambient (unattended) view polls for real activity, in seconds. */
-const AMBIENT_POLL_INTERVAL = 20
-
 /**
- * Maps the shared /api/activity/recent response (same source as the
- * homepage Live Activity widget and the worker HUD) to a room event.
- * usage_log has no mode-specific "learn" event in RoomEventType, so
- * 'learn' maps to lab.evolving — both read as "thinking/studying at the
- * whiteboard," the closest real fit rather than inventing a new state.
+ * Applies one derived phase through the event pipeline. A fresh entry seed
+ * keeps the worker visibly busy when reality reads idle but the referring
+ * surface just said otherwise (usage-log lag); everything else defers to
+ * the derived phase.
  */
-function mapActivityToEvent(mode: string | null, isActive: boolean): RoomEventType {
-  if (!isActive || !mode) return 'system.idle'
-  switch (mode) {
-    case 'drive': return 'drive.editing'
-    case 'cruise': return 'cruise.scanning'
-    case 'chat': return 'chat.responding'
-    case 'learn': return 'lab.evolving'
-    case 'lab': return 'lab.evolving'
-    default: return 'system.idle'
-  }
+function resolveEvent(
+  phase: ReturnType<typeof getWorkspaceSnapshot>['phase'],
+  seed: { event: RoomEventType; until: number } | null,
+): RoomEventType {
+  const now = Date.now()
+  if (phase === 'error') return 'system.error'
+  const seedLive = seed && seed.until > now ? seed : null
+  if (phase === 'idle' && seedLive) return seedLive.event
+  return phaseToRoomEvent(phase)
 }
 
 export function useActivityManager(
   store: RoomStore,
   walker: WalkingControllerHandle,
 ): ActivityManagerHandle {
-  const ambientTimerRef = useRef(0)
-  const ambientActiveRef = useRef(false)
   const transitionCooldownRef = useRef(0)
   const pendingActivityRef = useRef<{ activity: Activity; stationId: string } | null>(null)
+  const appliedVersionRef = useRef(-1)
+  const seedRef = useRef<{ event: RoomEventType; until: number } | null>(null)
 
   // ── Event dispatch ──────────────────────────────────────────────
   /* eslint-disable react-hooks/immutability */
@@ -94,19 +100,28 @@ export function useActivityManager(
       const station = STATIONS.find((s) => s.id === targetStationId)
       if (station) {
         pendingActivityRef.current = { activity: targetActivity, stationId: targetStationId }
-        /* eslint-disable-next-line react-hooks/immutability */
         store.character.targetStationId = targetStationId
-        /* eslint-disable-next-line react-hooks/immutability */
         store.character.pendingActivity = targetActivity
-        walker.walkTo(station.standPosition, () => {
-          // After arriving, set the activity
+        // Arrival applies whatever is CURRENTLY pending — a newer dispatch
+        // during the walk overwrites the ref, so this closure never applies
+        // a stale intent.
+        const onArrive = () => {
           if (pendingActivityRef.current) {
             const { activity, stationId } = pendingActivityRef.current
             store.setActivity(activity, stationId)
             pendingActivityRef.current = null
             transitionCooldownRef.current = 2
           }
-        })
+        }
+        // walker.walkTo() REJECTS while a walk is already active. Rapid state
+        // changes hit this constantly; ignoring the return value left the old
+        // walk's callback free to apply the new activity at the OLD station's
+        // position. A rejected request is a redirect: drop the superseded
+        // walk and start the new one.
+        if (!walker.walkTo(station.standPosition, onArrive)) {
+          walker.stop()
+          walker.walkTo(station.standPosition, onArrive)
+        }
       }
     } else {
       // Same station — just switch activity
@@ -115,26 +130,13 @@ export function useActivityManager(
     }
   }, [store, walker])
 
-  // ── Ambient sync — polls real activity, dispatches the mapped event ──
-  const syncRealActivity = useCallback(() => {
-    fetch('/api/activity/recent')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data: { mode: string | null; isActive: boolean; error?: { source: string } | null } | null) => {
-        if (!data) return
-        // A real recent failure wins over normal activity — flip to the error
-        // state (amber/red visor + stuck pose). The endpoint already clears
-        // this once a later success arrives, so it can't stick forever.
-        if (data.error) {
-          dispatch('cruise.error')
-          return
-        }
-        dispatch(mapActivityToEvent(data.mode, data.isActive))
-      })
-      .catch(() => { /* request failed — stay in current state, never fall back to fake data */ })
-  }, [dispatch])
+  // ── Entry seeding ───────────────────────────────────────────────
+  const seedEntry = useCallback((eventType: RoomEventType, seconds: number = ENTRY_SEED_SECONDS) => {
+    seedRef.current = { event: eventType, until: Date.now() + seconds * 1000 }
+    appliedVersionRef.current = -1 // force re-apply so the seed takes effect now
+  }, [])
 
   // ── Per-frame tick ──────────────────────────────────────────────
-  /* eslint-disable react-hooks/immutability */
   const tick = useCallback((delta: number) => {
     // Cooldown
     if (transitionCooldownRef.current > 0) {
@@ -144,40 +146,22 @@ export function useActivityManager(
     // Store tick (advances activity timer)
     store.tick(delta)
 
-    if (ambientActiveRef.current) {
-      ambientTimerRef.current += delta
-      if (ambientTimerRef.current >= AMBIENT_POLL_INTERVAL) {
-        ambientTimerRef.current = 0
-        syncRealActivity()
-      }
-    }
-  }, [store, syncRealActivity])
-  /* eslint-enable react-hooks/immutability */
+    // Reflect workspace state. Cheap per frame: one snapshot read plus a
+    // version compare; dispatch() itself no-ops on unchanged activities.
+    const snap = getWorkspaceSnapshot()
+    if (!snap.ready || snap.version === appliedVersionRef.current) return
+    appliedVersionRef.current = snap.version
 
+    // Expired seeds drop out here without a timer.
+    if (seedRef.current && seedRef.current.until <= Date.now()) seedRef.current = null
 
-  // ── Ambient sync control ──────────────────────────────────────────
-  const startAmbientSync = useCallback(() => {
-    ambientActiveRef.current = true
-    ambientTimerRef.current = AMBIENT_POLL_INTERVAL // poll immediately on first tick instead of waiting a full interval
-  }, [])
-
-  const stopAmbientSync = useCallback(() => {
-    ambientActiveRef.current = false
-  }, [])
-
-  // Auto-start ambient sync on mount — direct /room visits with no ?from=
-  // entry context reflect real recent activity (or a genuine idle state)
-  // instead of a scripted "day of Golem working."
-  useEffect(() => {
-    startAmbientSync()
-    return () => stopAmbientSync()
-  }, [startAmbientSync, stopAmbientSync])
+    dispatch(resolveEvent(snap.phase, seedRef.current))
+  }, [store, dispatch])
 
   return {
     dispatch,
     tick,
-    startAmbientSync,
-    stopAmbientSync,
+    seedEntry,
   }
 }
 

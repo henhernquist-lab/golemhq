@@ -1,6 +1,6 @@
 'use client'
 
-import { useRef, useCallback, useImperativeHandle, forwardRef, type ComponentRef } from 'react'
+import { useEffect, useRef, useMemo, useCallback, useImperativeHandle, forwardRef, type ComponentRef } from 'react'
 import { useThree, useFrame } from '@react-three/fiber'
 import { OrbitControls } from '@react-three/drei'
 import * as THREE from 'three'
@@ -21,55 +21,89 @@ interface CameraRigProps {
 }
 
 /**
- * Camera rig with OrbitControls, smooth damping, and imperative focus/reset.
+ * Camera rig with OrbitControls and imperative focus/reset.
  *
- * Enhancements:
- *   - Smooth follow: when a follow target is set, the camera gently
- *     tracks it while maintaining user orbit control
- *   - Better easing: distance-aware lerp (slower when close, faster when far)
- *   - Idle camera sway: subtle sinusoidal drift when the camera is
- *     not being actively moved, giving the scene a "breathing" feel
+ * Pass-4 behavior:
+ *   - Glides are exponential in DELTA TIME (identical feel at any frame
+ *     rate) with a distance-aware rate: brisk when far, a slow settle
+ *     as it arrives — no snap, no overshoot.
+ *   - The user always wins: a pointer-down or scroll on the canvas
+ *     cancels an active glide instantly instead of fighting the drag.
+ *   - Idle sway no longer ACCUMULATES into the camera position (the old
+ *     version drifted the orbit pose and then dragged it back toward
+ *     the default, which read as swimming in tar). Instead the look-at
+ *     target breathes around its base value — recomputed fresh every
+ *     frame, so nothing accumulates and exploration stays intentional.
  */
 export const CameraRig = forwardRef<CameraHandle, CameraRigProps>(
   function CameraRig({ target }, ref) {
     const controlsRef = useRef<OrbitControlsImpl>(null)
-    const { camera } = useThree()
+    const { camera, gl } = useThree()
 
-    // Lerp state for smooth camera transitions
-    const lerpTarget = useRef<{
+    // Glide state — position + look-at the camera eases toward.
+    const glideRef = useRef<{
       active: boolean
       position: THREE.Vector3
       lookAt: THREE.Vector3
     } | null>(null)
 
-    // Follow target — when set, camera gently tracks this position
+    // Follow target — when set, camera gently tracks this position.
     const followRef = useRef<THREE.Vector3 | null>(null)
 
-    // Track whether the user is actively orbiting (for idle sway suppression)
-    const lastUserInteraction = useRef<number>(0)
+    // Base look-at (default framing); the breathing offset layers on top.
+    const baseTarget = useMemo(() => new THREE.Vector3(...CAMERA_DEFAULTS.target), [])
+    // Scratch vectors — hoisted so the frame loop allocates nothing.
+    const tmpTarget = useMemo(() => new THREE.Vector3(), [])
+    const glidePos = useMemo(() => new THREE.Vector3(), [])
+    const glideLook = useMemo(() => new THREE.Vector3(), [])
+
+    const cancelGlide = useCallback(() => {
+      if (glideRef.current?.active) glideRef.current.active = false
+    }, [])
+
+    // User interrupt: grabbing or scrolling the canvas takes control back
+    // immediately. Pointerup still lands in OrbitControls; we only stop
+    // OUR animation so both never pull in opposite directions.
+    useEffect(() => {
+      const el = gl.domElement
+      const opts = { passive: true } as const
+      el.addEventListener('pointerdown', cancelGlide, opts)
+      el.addEventListener('wheel', cancelGlide, opts)
+      return () => {
+        el.removeEventListener('pointerdown', cancelGlide)
+        el.removeEventListener('wheel', cancelGlide)
+      }
+    }, [gl, cancelGlide])
 
     const reset = useCallback(() => {
       followRef.current = null
-      lerpTarget.current = {
+      glideRef.current = {
         active: true,
         position: new THREE.Vector3(...CAMERA_DEFAULTS.position),
         lookAt: new THREE.Vector3(...CAMERA_DEFAULTS.target),
       }
     }, [])
 
-    const focusOn = useCallback((target: FocusTarget) => {
-      const targetPos = new THREE.Vector3(...target.position)
-      const camPos = targetPos.clone()
-      camPos.x += target.distance * 0.7
-      camPos.y += target.distance * 0.4
-      camPos.z += target.distance * 0.7
+    const focusOn = useCallback((focusTarget: FocusTarget) => {
+      const targetPos = new THREE.Vector3(...focusTarget.position)
+      // Offset TOWARD the room center, not into a fixed quadrant. A fixed
+      // (+x,+z) bias parks the camera outside the room whenever an object
+      // sits on the right wall (ops bench, forge racks) — the glide ends
+      // staring at wall backing. Center-directed offsets keep every focus
+      // inside four walls while preserving the elevated ¾ view.
+      const dir = tmpTarget.set(0, 0, CAMERA_DEFAULTS.roomCenterZ).sub(targetPos)
+      dir.y = 0
+      if (dir.lengthSq() < 0.04) dir.set(0.7, 0, 0.7)
+      dir.normalize()
+      const camPos = targetPos.clone().addScaledVector(dir, focusTarget.distance * 0.82)
+      camPos.y = targetPos.y + focusTarget.distance * 0.42
 
-      lerpTarget.current = {
+      glideRef.current = {
         active: true,
         position: camPos,
         lookAt: targetPos,
       }
-    }, [])
+    }, [tmpTarget])
 
     const followTarget = useCallback((t: THREE.Vector3 | null) => {
       followRef.current = t
@@ -77,63 +111,51 @@ export const CameraRig = forwardRef<CameraHandle, CameraRigProps>(
 
     useImperativeHandle(ref, () => ({ reset, focusOn, followTarget }), [reset, focusOn, followTarget])
 
-    useFrame((state) => {
+    useFrame((state, delta) => {
       const t = state.clock.elapsedTime
-      const delta = state.clock.getDelta()
+      const dt = Math.min(delta, 0.1) // tab-back spikes shouldn't teleport the rig
+      const controls = controlsRef.current
 
-      // Track user interaction — if controls are being used, suppress sway
-      if (controlsRef.current) {
-        // OrbitControls doesn't expose a direct "isInteracting" flag,
-        // but we can check if the spherical coords changed recently.
-        // For simplicity, we just always apply a very subtle sway that
-        // doesn't interfere with user control.
-      }
-
-      // ── Smooth lerp toward focus/reset target ────────────────────
-      if (lerpTarget.current?.active) {
-        const { position, lookAt } = lerpTarget.current
-        const dist = camera.position.distanceTo(position)
-        // Distance-aware lerp: faster when far, slower when close (eases out)
-        const lerpFactor = Math.min(0.12, dist * 0.04 + 0.03)
-        camera.position.lerp(position, lerpFactor)
-        if (controlsRef.current) {
-          controlsRef.current.target.lerp(lookAt, lerpFactor)
-          controlsRef.current.update()
+      // ── Glide toward focus/reset ─────────────────────────────────
+      // Exponential approach in delta time: k is framerate-independent,
+      // and the rate itself eases out with remaining distance so the
+      // arrival reads as a settle rather than a hard stop.
+      const glide = glideRef.current
+      if (glide?.active) {
+        glidePos.copy(glide.position)
+        glideLook.copy(glide.lookAt)
+        const dist = camera.position.distanceTo(glidePos)
+        const rate = CAMERA_DEFAULTS.glideRate * Math.min(1, 0.35 + dist * 0.22)
+        const k = 1 - Math.exp(-rate * dt)
+        camera.position.lerp(glidePos, k)
+        if (controls) {
+          controls.target.lerp(glideLook, k)
+          controls.update()
         }
-        if (dist < 0.05) {
-          lerpTarget.current.active = false
-        }
+        if (dist < CAMERA_DEFAULTS.glideEpsilon) glide.active = false
         return
       }
 
       // ── Follow target — gentle tracking ──────────────────────────
-      if (followRef.current && controlsRef.current) {
-        const followOffset = followRef.current.clone()
-        // Keep the camera target slightly above the character
-        followOffset.y += 1.5
-        controlsRef.current.target.lerp(followOffset, CAMERA_DEFAULTS.followLerp)
-        controlsRef.current.update()
+      if (followRef.current && controls) {
+        tmpTarget.copy(followRef.current)
+        tmpTarget.y += 1.5
+        controls.target.lerp(tmpTarget, 1 - Math.exp(-CAMERA_DEFAULTS.followRate * dt))
+        controls.update()
+        return
       }
 
-      // ── Idle camera sway — very subtle sinusoidal drift ──────────
-      // Only applies when not transitioning and not following
-      if (!lerpTarget.current?.active && !followRef.current) {
-        const swayX = Math.sin(t * CAMERA_DEFAULTS.swaySpeed) * CAMERA_DEFAULTS.swayAmplitude
-        const swayY = Math.cos(t * CAMERA_DEFAULTS.swaySpeed * 0.7) * CAMERA_DEFAULTS.swayAmplitude * 0.5
-        camera.position.x += swayX * delta * 0.3
-        camera.position.y += swayY * delta * 0.3
-        // Clamp to prevent drift accumulation
-        const defaultPos = new THREE.Vector3(...CAMERA_DEFAULTS.position)
-        const totalDist = camera.position.distanceTo(defaultPos)
-        if (totalDist > 3) {
-          camera.position.lerp(defaultPos, 0.01)
-        }
-        if (controlsRef.current) {
-          controlsRef.current.update()
-        }
+      // ── Breathing look-at — life without drift ───────────────────
+      // Recomputed fresh each frame from the clock around the DEFAULT
+      // framing; adds a whisper of parallax while at home, disappears
+      // entirely once the user has orbited somewhere deliberate.
+      if (controls && camera.position.distanceTo(tmpTarget.set(...CAMERA_DEFAULTS.position)) < 2.5) {
+        tmpTarget.copy(baseTarget)
+        tmpTarget.x += Math.sin(t * CAMERA_DEFAULTS.swaySpeed) * CAMERA_DEFAULTS.swayAmplitude
+        tmpTarget.y += Math.cos(t * CAMERA_DEFAULTS.swaySpeed * 0.7) * CAMERA_DEFAULTS.swayAmplitude * 0.5
+        controls.target.lerp(tmpTarget, 1 - Math.exp(-1.2 * dt))
+        controls.update()
       }
-
-      void delta
     })
 
     return (

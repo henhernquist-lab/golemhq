@@ -90,9 +90,28 @@ export function useIdleBehavior() {
 
 // ── Base animation helpers ─────────────────────────────────────────
 
+/**
+ * Breathing character per visual state — speed multiplier on the base
+ * oscillator plus an amplitude multiplier. Working states breathe slightly
+ * faster; waiting slows way down; error is fast and shallow (tension);
+ * nothing ever panting. The idle row IS the baseline.
+ */
+export const STATE_BREATH: Record<VisualState, { speed: number; amp: number }> = {
+  idle: { speed: 0.85, amp: 1 },
+  thinking: { speed: 1.0, amp: 0.9 },
+  planning: { speed: 1.0, amp: 1 },
+  coding: { speed: 1.05, amp: 0.75 }, // held still while focused
+  running: { speed: 1.35, amp: 1.1 }, // quietly more alive
+  waiting: { speed: 0.55, amp: 1.15 }, // long patient swells
+  success: { speed: 1.2, amp: 1 },
+  error: { speed: 1.6, amp: 0.6 }, // fast, shallow
+  walking: { speed: 1.0, amp: 0.6 }, // gait owns vertical motion here
+}
+
 /** Breathing — subtle vertical oscillation of the torso. Always active. */
-export function getBreathingOffset(time: number): number {
-  return Math.sin(time * ANIM.breathingSpeed) * ANIM.breathingAmplitude
+export function getBreathingOffset(time: number, state: VisualState = 'idle'): number {
+  const s = STATE_BREATH[state] ?? STATE_BREATH.idle
+  return Math.sin(time * ANIM.breathingSpeed * s.speed) * ANIM.breathingAmplitude * s.amp
 }
 
 /** Smoothed square-ish wave: dwells near ±1, eases through zero. */
@@ -103,6 +122,91 @@ function dwell(time: number, speed: number): number {
 function smoothstep(edge0: number, edge1: number, x: number): number {
   const t = Math.min(1, Math.max(0, (x - edge0) / (edge1 - edge0)))
   return t * t * (3 - 2 * t)
+}
+
+/**
+ * Smooth pseudo-random wander for the gaze: two incommensurate sines
+ * shaped through tanh dwell where they agree and re-anchor when they
+ * disagree. Deterministic in `time`, never metronomic.
+ */
+function wander(time: number, speed: number): number {
+  return (
+    Math.tanh(Math.sin(time * speed) * 1.5 + Math.sin(time * speed * 2.63 + 1.3) * 0.75)
+  )
+}
+
+/**
+ * A one-shot eased window that opens once per `period` seconds: 0 outside
+ * [start, start+width], easing to 1 inside. Used for RARE discrete
+ * behaviors (a coding side-glance, a waiting stare out the window).
+ */
+function pulseWindow(time: number, period: number, start: number, width: number): number {
+  const phase = ((time % period) + period) % period
+  if (phase < start || phase > start + width) return 0
+  const rise = smoothstep(start, start + 0.3, phase)
+  const fall = 1 - smoothstep(start + width - 0.35, start + width, phase)
+  return Math.min(rise, fall)
+}
+
+// ── Additive attention layer ────────────────────────────────────────
+
+export interface GlanceMotion {
+  /** Additive head yaw (radians). */
+  yaw: number
+  /** Additive head pitch (radians, negative = up). */
+  pitch: number
+}
+
+export const NO_GLANCE: GlanceMotion = { yaw: 0, pitch: 0 }
+
+/**
+ * getGlanceMotion — the layer BETWEEN the state pose and the skeleton:
+ * small, infrequent attention movements that make the head feel alive
+ * without rewriting the posture. Layered ON TOP of getVisualPose() and
+ * smoothed by the same delta-normalized blend, so glances ease in and
+ * out instead of snapping.
+ *
+ * Restraint budget: |yaw| ≤ 0.13 rad (~7°), |pitch| ≤ 0.08 rad. States
+ * with their own head choreography (planning sweeps, error shake)
+ * deliberately get almost nothing extra here.
+ */
+export function getGlanceMotion(state: VisualState, time: number): GlanceMotion {
+  switch (state) {
+    // IDLE — unhurried looks around the room between long still stretches.
+    case 'idle':
+      return { yaw: wander(time, 0.1) * 0.1, pitch: wander(time, 0.073) * 0.03 }
+    // THINKING — quick small saccades with a faint upward bias: eyes work,
+    // body doesn't.
+    case 'thinking':
+      return { yaw: wander(time, 0.52) * 0.05, pitch: wander(time, 0.61) * 0.045 - 0.02 }
+    // PLANNING — the pose already sweeps the board; add only a whisper of
+    // vertical tracking.
+    case 'planning':
+      return { yaw: wander(time, 0.19) * 0.028, pitch: wander(time, 0.16) * 0.014 }
+    // CODING — locked on the work, EXCEPT one brief peripheral check of the
+    // side monitor roughly every 9s, then back.
+    case 'coding': {
+      const check = pulseWindow(time, 9, 5.6, 1.5)
+      return { yaw: check * 0.12, pitch: -check * 0.018 }
+    }
+    // RUNNING — a steady low-amplitude read across the output wall.
+    case 'running':
+      return { yaw: Math.sin(time * 0.85) * 0.045, pitch: Math.sin(time * 0.5) * 0.012 }
+    // WAITING — long slow drifts, and once in a while a long look up and
+    // away (the patience tell), then back to level.
+    case 'waiting':
+      return {
+        yaw: wander(time, 0.06) * 0.085,
+        pitch: wander(time, 0.05) * 0.02 - pulseWindow(time, 17, 10.5, 3.2) * 0.07,
+      }
+    // SUCCESS / ERROR / WALKING — their envelopes own the head; add nothing.
+    case 'success':
+    case 'error':
+    case 'walking':
+      return NO_GLANCE
+    default:
+      return NO_GLANCE
+  }
 }
 
 // ── Pose model ─────────────────────────────────────────────────────
@@ -154,7 +258,11 @@ export const NEUTRAL_POSE: ActivityPose = {
   rightArmZ: 0,
   leftArmY: 0,
   rightArmY: 0,
-  bodyY: -0.15, // sitting by default
+  // Seated baseline: pelvis rests ON the chair seat (surface ≈ 0.70),
+  // the eyeline meets the monitor array at ~1.9, and forward-rotated
+  // arms bring the hands to keyboard height (~1.0). The old −0.15 sat
+  // the figure INSIDE the chair with his eyes below the screens.
+  bodyY: 0.12,
   legsVisible: false,
   leftLegX: 0,
   rightLegX: 0,
@@ -176,7 +284,7 @@ export function getVisualPose(state: VisualState, time: number, elapsedInState: 
      */
     case 'idle': {
       const look = Math.sin(time * 0.15) * 0.06
-      const dip = Math.max(0, Math.sin(time * 0.21) - 0.85) * 0.9
+      const dip = Math.max(0, Math.sin(time * 0.17) - 0.88) * 0.8
       const armDrift = Math.sin(time * 0.35) * 0.05
       return {
         ...NEUTRAL_POSE,
@@ -254,7 +362,7 @@ export function getVisualPose(state: VisualState, time: number, elapsedInState: 
         rightArmX: -0.45 - 0.17 * gate - type,
         leftArmZ: -(0.08 + 0.04 * gate),
         rightArmZ: 0.08 + 0.04 * gate,
-        bodyY: -0.15 + 0.006 * Math.sin(time * 1.7) * gate,
+        bodyY: 0.12 + 0.006 * Math.sin(time * 1.7) * gate,
         legsVisible: false,
         bodyLeanX: 0.02 + 0.07 * gate,
       }
@@ -273,9 +381,9 @@ export function getVisualPose(state: VisualState, time: number, elapsedInState: 
         headRoll: 0.015 * Math.sin(time * 0.6),
         leftArmX: 0.22,
         rightArmX: 0.22,
-        leftArmZ: 0.14,
-        rightArmZ: -0.14,
-        bodyY: 0.006 * Math.sin(time * ANIM.runningBobSpeed),
+        leftArmZ: 0.14 + Math.sin(time * ANIM.runningBobSpeed) * 0.02,
+        rightArmZ: -0.14 - Math.sin(time * ANIM.runningBobSpeed) * 0.02,
+        bodyY: 0.009 * Math.sin(time * ANIM.runningBobSpeed),
         legsVisible: true,
         bodyLeanX: 0.11,
       }
@@ -297,7 +405,7 @@ export function getVisualPose(state: VisualState, time: number, elapsedInState: 
         rightArmX: 0.07,
         leftArmZ: 0.05,
         rightArmZ: -0.05,
-        bodyY: -0.165,
+        bodyY: 0.105, // a touch lower than neutral — settled, patient
         legsVisible: false,
         bodyLeanX: -0.03,
       }
@@ -340,7 +448,7 @@ export function getVisualPose(state: VisualState, time: number, elapsedInState: 
         rightArmX: 0.24,
         leftArmZ: 0.2,
         rightArmZ: -0.2,
-        bodyY: -0.185,
+        bodyY: 0.08, // slumped lowest of the seated states
         legsVisible: false,
         bodyLeanX: 0.08,
       }

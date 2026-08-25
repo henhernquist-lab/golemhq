@@ -390,6 +390,21 @@ export function GolemArt({ state, deformRef, droop = false }: GolemArtProps) {
     return () => media.removeEventListener('change', sync)
   }, [])
 
+  // WebGL capability — checked on mount, never during SSR/hydration.
+  // Without this, a denied context makes THREE throw asynchronously on
+  // every page the mascot mounts on (it is template-wide), which no
+  // error boundary can catch. No GL → render nothing; the mascot is an
+  // ornament, and its absence must not take pages down.
+  const [glFailed, setGlFailed] = useState(false)
+  useEffect(() => {
+    try {
+      const probe = document.createElement('canvas')
+      if (!(probe.getContext('webgl2') ?? probe.getContext('webgl'))) setGlFailed(true)
+    } catch {
+      setGlFailed(true)
+    }
+  }, [])
+
   const lights = useMemo(
     () => (
       <>
@@ -404,18 +419,20 @@ export function GolemArt({ state, deformRef, droop = false }: GolemArtProps) {
 
   return (
     <div ref={host} className="h-full w-full">
-      <Canvas
-        // Capped DPR: this is a small ornament, not a hero render.
-        dpr={[1, 1.75]}
-        frameloop={active && !reducedMotion ? 'always' : 'demand'}
-        shadows={false}
-        gl={{ antialias: true, alpha: true, powerPreference: 'low-power' }}
-        camera={{ position: [0, 0, 5.4], fov: 40 }}
-        style={{ background: 'transparent' }}
-      >
-        {lights}
-        <Blob state={state} deformRef={deformRef} colors={colors} droop={droop} />
-      </Canvas>
+      {!glFailed && (
+        <Canvas
+          // Capped DPR: this is a small ornament, not a hero render.
+          dpr={[1, 1.75]}
+          frameloop={active && !reducedMotion ? 'always' : 'demand'}
+          shadows={false}
+          gl={{ antialias: true, alpha: true, powerPreference: 'low-power' }}
+          camera={{ position: [0, 0, 5.4], fov: 40 }}
+          style={{ background: 'transparent' }}
+        >
+          {lights}
+          <Blob state={state} deformRef={deformRef} colors={colors} droop={droop} />
+        </Canvas>
+      )}
     </div>
   )
 }

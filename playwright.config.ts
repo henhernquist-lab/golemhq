@@ -68,12 +68,19 @@ export default defineConfig({
           //      software rasteriser the GPU process dies on the first WebGL
           //      context, which is fatal for an R3F page and invisible
           //      everywhere else.
+          //  --js-flags / renderer limit   the SwiftShader-rendered Atelier
+          //      scene OOMs the default renderer here when other sessions are
+          //      loaded ("Page crashed" on /atelier with no console output).
+          //      Same caps atelier-scenarios.spec.ts already sets per-suite;
+          //      promoted here so every suite loading a 3D route gets them.
           args: [
             '--disable-dev-shm-usage',
             '--no-sandbox',
             '--use-gl=angle',
             '--use-angle=swiftshader',
             '--enable-unsafe-swiftshader',
+            '--js-flags=--max-old-space-size=512',
+            '--renderer-process-limit=1',
           ],
         },
       },

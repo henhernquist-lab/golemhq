@@ -4,6 +4,7 @@ import { DoubleSide } from 'three'
 import type { MeshStandardMaterial } from 'three'
 import { COLORS, ROOM_DIMS, ANIM, LAYOUT } from './constants'
 import type { Position } from './types'
+import { ContactShadow } from './contact-shadow'
 
 // ───────────────────────────────────────────────────────────────────
 // Furniture — all geometry is built from R3F primitives (boxes, planes),
@@ -399,6 +400,18 @@ export function Desk() {
             emissiveIntensity={0.9}
           />
         </mesh>
+        {/* Floor outlet the tower plugs into — completes the power story
+            (the strip under the desk feeds it, this grounds it) */}
+        <group position={[1.55, 0, -0.98]}>
+          <mesh position={[0, 0.006, 0]}>
+            <boxGeometry args={[0.2, 0.012, 0.14]} />
+            <meshStandardMaterial color={COLORS.aluDark} roughness={0.45} metalness={0.7} />
+          </mesh>
+          <mesh position={[0, 0.013, 0]}>
+            <boxGeometry args={[0.13, 0.006, 0.08]} />
+            <meshStandardMaterial color="#22262a" roughness={0.7} metalness={0.1} />
+          </mesh>
+        </group>
       </group>
       {/* Mug — ceramic, a small bright human accent */}
       <group position={[-0.55, 1.04, 0.35]}>
@@ -497,13 +510,13 @@ function PulsingScreen({
 function ScreenLines({ scale = 1 }: { scale?: number }) {
   const lines = [
     { y: 0.42, w: 0.9, x: -0.45, c: COLORS.primary, e: 1.2 },
-    { y: 0.3, w: 1.5, x: -0.15, c: '#7a8894', e: 0.5 },
-    { y: 0.18, w: 1.2, x: -0.3, c: '#7a8894', e: 0.5 },
+    { y: 0.3, w: 1.5, x: -0.15, c: '#8b99a5', e: 0.62 },
+    { y: 0.18, w: 1.2, x: -0.3, c: '#8b99a5', e: 0.62 },
     { y: 0.06, w: 1.65, x: -0.08, c: COLORS.primaryDim, e: 0.9 },
-    { y: -0.06, w: 1.0, x: -0.4, c: '#7a8894', e: 0.5 },
-    { y: -0.18, w: 1.35, x: -0.23, c: '#7a8894', e: 0.5 },
+    { y: -0.06, w: 1.0, x: -0.4, c: '#8b99a5', e: 0.62 },
+    { y: -0.18, w: 1.35, x: -0.23, c: '#8b99a5', e: 0.62 },
     { y: -0.3, w: 0.7, x: -0.55, c: COLORS.primary, e: 1.2 },
-    { y: -0.42, w: 1.5, x: -0.15, c: '#7a8894', e: 0.5 },
+    { y: -0.42, w: 1.5, x: -0.15, c: '#8b99a5', e: 0.62 },
   ]
   return (
     <group>
@@ -515,6 +528,111 @@ function ScreenLines({ scale = 1 }: { scale?: number }) {
             emissive={line.c}
             emissiveIntensity={line.e}
             roughness={0.3}
+          />
+        </mesh>
+      ))}
+    </group>
+  )
+}
+
+/**
+ * Caret — a small editor cursor that blinks with a soft on/off ease
+ * (~1 Hz, 60% duty). One mesh; the "someone is in this file" tell that
+ * makes the command array read as LIVE rather than a screensaver.
+ */
+function Caret({ position, scale = 1 }: { position: Position; scale?: number }) {
+  const matRef = useRef<MeshStandardMaterial>(null)
+  useFrame((state) => {
+    if (!matRef.current) return
+    const t = state.clock.elapsedTime
+    const phase = t % 1
+    // Ease out of the OFF→ON edge so the blink never pops hard
+    const on = phase < 0.6 ? 1 : Math.max(0, 1 - (phase - 0.6) * 8)
+    matRef.current.emissiveIntensity = 0.25 + on * 1.05
+  })
+  return (
+    <mesh position={position}>
+      <planeGeometry args={[0.05 * scale, 0.05 * scale]} />
+      <meshStandardMaterial
+        ref={matRef}
+        color={COLORS.primaryGlow}
+        emissive={COLORS.primaryGlow}
+        emissiveIntensity={0.8}
+        roughness={0.3}
+      />
+    </mesh>
+  )
+}
+
+/**
+ * ScreenLog — a live agent-output feed: dense left-aligned rows, mostly
+ * quiet gray, with occasional green status lines and one amber warning.
+ * Gives the side monitor a DIFFERENT job than the editor wall — you can
+ * read "logs over there" from across the room without parsing anything.
+ */
+function ScreenLog({ scale = 1 }: { scale?: number }) {
+  const rows: Array<{ w: number; c: string; e: number }> = [
+    { w: 0.62, c: '#8b99a5', e: 0.5 },
+    { w: 0.94, c: COLORS.primaryDim, e: 0.75 },
+    { w: 0.48, c: '#8b99a5', e: 0.5 },
+    { w: 0.81, c: '#8b99a5', e: 0.5 },
+    { w: 0.7, c: COLORS.noteAmber, e: 0.65 },
+    { w: 0.55, c: '#8b99a5', e: 0.5 },
+    { w: 0.88, c: COLORS.primaryDim, e: 0.75 },
+    { w: 0.4, c: '#8b99a5', e: 0.5 },
+    { w: 0.74, c: COLORS.primary, e: 0.9 },
+    { w: 0.33, c: '#8b99a5', e: 0.5 },
+  ]
+  return (
+    <group>
+      {rows.map((r, i) => {
+        const y = 0.31 - i * 0.069 * scale
+        const w = r.w * scale
+        return (
+          <mesh key={i} position={[-0.52 * scale + w / 2, y, 0.005]}>
+            <planeGeometry args={[w, 0.032 * scale]} />
+            <meshStandardMaterial color={r.c} emissive={r.c} emissiveIntensity={r.e} roughness={0.3} />
+          </mesh>
+        )
+      })}
+      {/* Blink block cursor at the foot of the feed */}
+      <mesh position={[-0.52 * scale + 0.02, 0.31 - rows.length * 0.069 * scale, 0.005]}>
+        <planeGeometry args={[0.05 * scale, 0.04 * scale]} />
+        <meshStandardMaterial color={COLORS.primaryGlow} emissive={COLORS.primaryGlow} emissiveIntensity={0.8} roughness={0.3} />
+      </mesh>
+    </group>
+  )
+}
+
+/**
+ * ScreenChart — a throughput column chart: deterministic bar heights,
+ * faint gridlines, the leading bar lit brighter ("right now"). Reads as
+ * mission telemetry instead of another wall of text.
+ */
+function ScreenChart({ scale = 1 }: { scale?: number }) {
+  const heights = [0.16, 0.24, 0.19, 0.32, 0.27, 0.38, 0.3, 0.44, 0.36, 0.52, 0.47]
+  return (
+    <group>
+      {/* Gridlines */}
+      {[0.18, -0.02].map((y) => (
+        <mesh key={`g${y}`} position={[0, y * scale, 0.004]}>
+          <planeGeometry args={[1.08 * scale, 0.008 * scale]} />
+          <meshStandardMaterial color="#5a646c" emissive="#5a646c" emissiveIntensity={0.25} roughness={0.4} />
+        </mesh>
+      ))}
+      {/* Baseline */}
+      <mesh position={[0, -0.28 * scale, 0.004]}>
+        <planeGeometry args={[1.08 * scale, 0.01 * scale]} />
+        <meshStandardMaterial color="#6a747c" emissive="#6a747c" emissiveIntensity={0.35} roughness={0.4} />
+      </mesh>
+      {heights.map((h, i) => (
+        <mesh key={i} position={[-0.46 * scale + i * 0.092 * scale, -0.27 * scale + (h / 2) * scale, 0.005]}>
+          <planeGeometry args={[0.055 * scale, h * scale]} />
+          <meshStandardMaterial
+            color={i === heights.length - 1 ? COLORS.primary : COLORS.primaryDim}
+            emissive={i === heights.length - 1 ? COLORS.primary : COLORS.primaryDim}
+            emissiveIntensity={i === heights.length - 1 ? 1.0 : 0.65}
+            roughness={0.35}
           />
         </mesh>
       ))}
@@ -549,6 +667,8 @@ export function MonitorArray() {
       <MonitorBody width={2.3} height={1.35} />
       <PulsingScreen position={[0, cy, 0.045]} width={2.15} height={1.2}>
         <ScreenLines />
+        {/* Active-line caret — the center screen is the file being edited */}
+        <Caret position={[0.42, 0.06, 0.006]} scale={0.9} />
       </PulsingScreen>
       <mesh position={[0.95, cy - 0.57, 0.05]}>
         <sphereGeometry args={[0.02, 8, 8]} />
@@ -572,8 +692,11 @@ export function MonitorArray() {
             <boxGeometry args={[1.4, 0.95, 0.06]} />
             <meshStandardMaterial color={COLORS.aluDark} roughness={0.42} metalness={0.75} />
           </mesh>
+          {/* Side monitors have distinct jobs: agent log feed left,
+              throughput chart right — the wall reads as a working array,
+              not one wallpaper stamped three times */}
           <PulsingScreen position={[0, 1.83, 0.035]} width={1.28} height={0.84}>
-            <ScreenLines scale={0.55} />
+            {side === -1 ? <ScreenLog scale={0.62} /> : <ScreenChart scale={0.62} />}
           </PulsingScreen>
         </group>
       ))}
@@ -582,9 +705,12 @@ export function MonitorArray() {
 }
 
 /** Office chair — parameterized so the ops bench gets its own. */
-export function Chair({ position, rotationY = 0 }: { position: Position; rotationY?: number }) {
+export function Chair({ position, rotationY = 0, onRug = false }: { position: Position; rotationY?: number; onRug?: boolean }) {
   return (
     <group position={position} rotation={[0, rotationY, 0]}>
+      {/* Contact shadow — above the rug crest when the chair sits on it,
+          flush with the floor otherwise */}
+      <ContactShadow scale={1.2} y={onRug ? 0.026 : 0.0065} opacity={0.32} />
       {/* Seat — upholstery fabric */}
       <mesh position={[0, 0.65, 0]} castShadow>
         <boxGeometry args={[0.8, 0.1, 0.8]} />
@@ -780,6 +906,8 @@ function ForgeRack({
 
   return (
     <group position={position} rotation={[0, rotationY, 0]}>
+      {/* Contact shadow — grounds the tall mass against the wall */}
+      <ContactShadow scale={1.35} opacity={0.3} />
       <mesh position={[0, 1.15, 0]} castShadow receiveShadow>
         <boxGeometry args={[1.05, 2.3, 0.72]} />
         <meshStandardMaterial color={COLORS.steelPainted} roughness={0.5} metalness={0.6} />
@@ -866,6 +994,7 @@ export function ForgeRacks() {
       <ForgeRack position={b} rotationY={LAYOUT.forgeRacks.rotationY} phase={1.7} withTerminal />
       {/* UPS unit beside the second rack — the forge has a power story */}
       <group position={[5.15, 0, -1.55]}>
+        <ContactShadow scale={0.85} opacity={0.3} />
         <mesh position={[0, 0.34, 0]} castShadow>
           <boxGeometry args={[0.48, 0.68, 0.55]} />
           <meshStandardMaterial color="#23282c" roughness={0.7} metalness={0.15} />
@@ -920,7 +1049,7 @@ export function OpsBench() {
             <meshStandardMaterial color={COLORS.aluDark} roughness={0.42} metalness={0.75} />
           </mesh>
           <PulsingScreen position={[side * 0.52, 1.48, -0.152]} width={0.88} height={0.52}>
-            <ScreenLines scale={0.34} />
+            {side === -1 ? <ScreenLog scale={0.38} /> : <ScreenChart scale={0.38} />}
           </PulsingScreen>
         </group>
       ))}
@@ -945,6 +1074,7 @@ export function CoffeeMachine() {
 
   return (
     <group position={LAYOUT.coffeeMachine.position} rotation={[0, LAYOUT.coffeeMachine.rotationY, 0]}>
+      <ContactShadow scale={1.0} opacity={0.3} />
       {/* Matte plastic body — appliances aren't chrome */}
       <mesh position={[0, 0.6, 0]} castShadow>
         <boxGeometry args={[0.6, 1.2, 0.5]} />
@@ -1026,6 +1156,12 @@ export function Window() {
         <boxGeometry args={[2.7, 0.04, 0.02]} />
         <meshStandardMaterial color={COLORS.aluDark} roughness={0.45} metalness={0.7} />
       </mesh>
+      {/* Roller-blind housing inside the frame top — finishes the window
+          without dimming the daylight story */}
+      <mesh position={[0, 1.19, 0.07]} castShadow>
+        <boxGeometry args={[2.72, 0.09, 0.08]} />
+        <meshStandardMaterial color="#333a40" roughness={0.85} metalness={0.05} />
+      </mesh>
       {/* Sill — walnut, catches the daylight */}
       <mesh position={[0, -1.32, 0.12]} castShadow>
         <boxGeometry args={[3.3, 0.05, 0.2]} />
@@ -1038,10 +1174,18 @@ export function Window() {
 /** Rug — soft matte oval under the workstation zone, breaks up the floor. */
 export function Rug() {
   return (
-    <mesh position={LAYOUT.rug.position} receiveShadow>
-      <cylinderGeometry args={[2.6, 2.6, 0.02, 40]} />
-      <meshStandardMaterial color={COLORS.rug} roughness={0.97} metalness={0} />
-    </mesh>
+    <group position={LAYOUT.rug.position}>
+      <mesh position={[0, 0, 0]} receiveShadow>
+        <cylinderGeometry args={[2.6, 2.6, 0.02, 40]} />
+        <meshStandardMaterial color={COLORS.rug} roughness={0.97} metalness={0} />
+      </mesh>
+      {/* Woven border ring — a flat lighter band that gives the rug a
+          finished edge instead of a stamped disc */}
+      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.0105, 0]}>
+        <ringGeometry args={[2.36, 2.48, 48]} />
+        <meshStandardMaterial color="#39443c" roughness={0.95} metalness={0} />
+      </mesh>
+    </group>
   )
 }
 
@@ -1049,6 +1193,7 @@ export function Rug() {
 export function Plant() {
   return (
     <group position={LAYOUT.plant.position}>
+      <ContactShadow scale={1.1} opacity={0.34} />
       {/* Pot — unglazed ceramic */}
       <mesh position={[0, 0.25, 0]} castShadow>
         <cylinderGeometry args={[0.28, 0.35, 0.5, 14]} />
@@ -1108,6 +1253,51 @@ export function Shelf() {
   )
 }
 
+/**
+ * Credenza — low archive cabinet grounding the wall beneath the shelf.
+ * The shelf floated on blank plaster before; now the back-left corner
+ * reads as furnished storage, which an operations floor would have.
+ */
+function Credenza() {
+  return (
+    <group position={[-6.16, 0, -3.15]}>
+      {/* Recessed plinth */}
+      <mesh position={[0, 0.06, 0]} castShadow>
+        <boxGeometry args={[0.36, 0.12, 1.56]} />
+        <meshStandardMaterial color={COLORS.seamDark} roughness={0.85} metalness={0.05} />
+      </mesh>
+      {/* Body — painted steel */}
+      <mesh position={[0, 0.42, 0]} castShadow receiveShadow>
+        <boxGeometry args={[0.42, 0.6, 1.7]} />
+        <meshStandardMaterial color={COLORS.steelPainted} roughness={0.55} metalness={0.4} />
+      </mesh>
+      {/* Top slab */}
+      <mesh position={[0, 0.735, 0]} castShadow>
+        <boxGeometry args={[0.46, 0.03, 1.76]} />
+        <meshStandardMaterial color={COLORS.aluDark} roughness={0.5} metalness={0.55} />
+      </mesh>
+      {/* Door seams + pulls on the room-facing side */}
+      {[-0.42, 0.42].map((z) => (
+        <mesh key={`s${z}`} position={[0.212, 0.42, z]}>
+          <boxGeometry args={[0.006, 0.52, 0.012]} />
+          <meshStandardMaterial color={COLORS.seamDark} roughness={0.8} metalness={0.1} />
+        </mesh>
+      ))}
+      {[-0.21, 0.21].map((z) => (
+        <mesh key={`h${z}`} position={[0.218, 0.58, z]}>
+          <boxGeometry args={[0.02, 0.02, 0.14]} />
+          <meshStandardMaterial color={COLORS.aluminum} roughness={0.4} metalness={0.8} />
+        </mesh>
+      ))}
+      {/* Archive box on top — quiet storage detail */}
+      <mesh position={[0.02, 0.83, 0.52]} rotation={[0, 0.08, 0]} castShadow>
+        <boxGeometry args={[0.3, 0.16, 0.38]} />
+        <meshStandardMaterial color="#4a4438" roughness={0.85} metalness={0} />
+      </mesh>
+    </group>
+  )
+}
+
 /** Wall poster — framed green-on-dark art on the back wall, right of the desk. */
 export function Poster() {
   return (
@@ -1154,7 +1344,7 @@ export function Furniture() {
       <MonitorArray />
       <KeyboardLed />
       <DeskLamp />
-      <Chair position={LAYOUT.chair.position} />
+      <Chair position={LAYOUT.chair.position} onRug />
       <Chair position={LAYOUT.opsChair.position} rotationY={LAYOUT.opsChair.rotationY} />
       <Whiteboard />
       <ForgeRacks />
@@ -1164,6 +1354,7 @@ export function Furniture() {
       <Rug />
       <Plant />
       <Shelf />
+      <Credenza />
       <Poster />
     </group>
   )

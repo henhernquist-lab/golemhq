@@ -40,9 +40,11 @@ export const COLORS = {
   // not a monochrome blank. Teal-slate body against a bright silver head keeps
   // the character the clear focal point under the warm key + green accent
   // lights, while green stays an ACCENT only (visor + chest stripe).
-  characterBody: '#3f6f7e',   // torso — saturated teal-slate
+  characterBody: '#3f6f7e',   // torso — saturated teal-slate satin shell
+  characterShell: '#48798a',  // upper chest / shoulder caps — lighter shell tone
   characterLimb: '#33565f',   // arms / legs — darker teal, distinct from torso
-  characterJoint: '#294048',  // hands / joints — deep teal
+  characterJoint: '#294048',  // hands / joints — deep teal metal
+  characterTrim: '#23292d',   // waist band, forearm rings, under-suit graphite
   characterHead: '#c3cace',   // head — bright silver so the visor green pops
   characterAccent: '#3a9e60', // green accent — visor + stripe only
 
@@ -154,21 +156,26 @@ export const LAYOUT = {
 /** Camera defaults — third-person view framed on the primary workstation. */
 export const CAMERA_DEFAULTS = {
   position: [6.0, 4.2, 5.4] as Position,
-  target: [-1.0, 1.1, -1.8] as Position,
+  // Target sits between the worker (spawn −1.4, −2.3) and the monitor wall,
+  // so the establishing shot anchors on Golem + workstation — "this is
+  // where Golem works" — with the forge/ops zones reading as depth behind.
+  target: [-1.15, 1.05, -2.35] as Position,
   minDistance: 3,
   maxDistance: 12.5,
   maxPolarAngle: Math.PI / 2.1,
   minPolarAngle: Math.PI / 6,
-  /** Lerp factor for smooth camera transitions. */
-  focusLerp: 0.05,
-  /** Lerp factor for reset transitions. */
-  resetLerp: 0.06,
-  /** Idle camera sway amplitude (world units). */
-  swayAmplitude: 0.15,
-  /** Idle camera sway speed. */
+  /** Horizontal center of the room — focus offsets aim through this. */
+  roomCenterZ: -1.0,
+  /** Exponential glide rate (per second) toward a focus/reset pose. */
+  glideRate: 3.2,
+  /** Remaining distance below which a glide is considered arrived. */
+  glideEpsilon: 0.02,
+  /** Look-at breathing amplitude (world units) while at the home view. */
+  swayAmplitude: 0.06,
+  /** Look-at breathing speed. */
   swaySpeed: 0.3,
-  /** Follow lerp factor when tracking a character. */
-  followLerp: 0.03,
+  /** Exponential tracking rate (per second) for follow mode. */
+  followRate: 2.2,
 } as const
 
 // ── Activity System ────────────────────────────────────────────────
@@ -266,6 +273,24 @@ export const STATE_LIGHTS: Record<VisualState, StateLightSpec> = {
   success: { color: '#54e88a', intensity: 1.7 }, // flare decays via envelope
   error: { color: VISOR_COLORS.error, intensity: 0.9 },
   walking: { color: VISOR_COLORS.walking, intensity: 0.7 },
+}
+
+/**
+ * The DOM-side sibling of STATE_LIGHTS: one restrained accent per visual
+ * state for HUD dots / status chips. Same hues the scene already speaks
+ * (Golem green, monitor blue, forge amber) — no new neon introduced.
+ * Keyed by the shared WorkspacePhase/GolemVisualState vocabulary (plain
+ * strings so constants.ts stays free of imports from its consumers).
+ */
+export const STATE_UI: Record<string, { dot: string; text: string }> = {
+  idle: { dot: '#3a9e60', text: 'text-primary' },
+  thinking: { dot: '#7fb0dd', text: 'text-[#9cc3e4]' },
+  planning: { dot: '#c9a86a', text: 'text-[#d8bd8c]' },
+  coding: { dot: '#4a9eff', text: 'text-[#82bcff]' },
+  running: { dot: '#56b8d8', text: 'text-[#8fd2e8]' },
+  waiting: { dot: '#8a93a0', text: 'text-muted-foreground' },
+  success: { dot: '#54e88a', text: 'text-[#7df0aa]' },
+  error: { dot: '#ff6a3d', text: 'text-warning' },
 }
 
 /** Maps room events to activities. */
@@ -494,6 +519,24 @@ export const ANIM = {
   runningBobSpeed: 2.4,       // standing "engaged" bob while monitoring runs
   statusBlinkHz: 1.2,         // back-core LED blink rate during error
   successFlashDecay: 0.9,     // exp decay constant of the success flare
+  // Pose blending — exponential smoothing rates (per second). States BLEND:
+  // a faster rate while a transition is fresh, a lazier one once settled.
+  blendRateActive: 5.5,
+  blendRateSettled: 3.0,
+  // Legs grow/shrink in over ~180ms on sit↔stand instead of popping.
+  legRampRate: 14,
+  // Hover highlight fade for interactive object volumes.
+  hoverFadeRate: 10,
+  hoverOutlineOpacity: 0.32,
+  hoverSheenOpacity: 0.05,
+  // Hotspot discoverability — corner brackets breathe faintly even when
+  // untouched (staggered per zone) so interactive objects read without
+  // labels floating in the room.
+  hotspotIdleOpacity: 0.055,
+  hotspotShimmerSpeed: 0.7,
+  // Focus flash — outline flares when its zone's glide starts, then decays.
+  focusFlashOpacity: 0.5,
+  focusFlashDecay: 1.8,
   // Environment atmosphere (pass 2)
   dustParticleCount: 48,
   dustSizeMin: 0.008,

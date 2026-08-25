@@ -82,45 +82,55 @@ export function DustParticles() {
  * This is a painted god-ray, not a volumetric — one draw call.
  */
 function WindowShaft() {
-  const mat = useMemo(
-    () =>
-      new THREE.ShaderMaterial({
-        uniforms: {
-          uColor: { value: new THREE.Color(COLORS.shaftColor) },
-          uOpacity: { value: ANIM.shaftPeakOpacity },
-        },
-        vertexShader: /* glsl */ `
-          varying vec2 vUv;
-          void main() {
-            vUv = uv;
-            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-          }
-        `,
-        fragmentShader: /* glsl */ `
-          uniform vec3 uColor;
-          uniform float uOpacity;
-          varying vec2 vUv;
-          void main() {
-            float along = pow(vUv.y, 1.7);
-            float edge = smoothstep(0.0, 0.18, vUv.x) * smoothstep(1.0, 0.82, vUv.x);
-            gl_FragColor = vec4(uColor, uOpacity * along * edge);
-          }
-        `,
-        transparent: true,
-        depthWrite: false,
-        blending: AdditiveBlending,
-        side: DoubleSide,
-      }),
+  const matRef = useRef<THREE.ShaderMaterial>(null)
+  const uniforms = useMemo(
+    () => ({
+      uColor: { value: new THREE.Color(COLORS.shaftColor) },
+      uOpacity: { value: ANIM.shaftPeakOpacity },
+    }),
     [],
   )
+
+  // The pane dims ~±5% as clouds pass (relative amplitude of furniture.tsx's
+  // window drift); the beam follows the same cycle so daylight stays coherent.
+  useFrame((state) => {
+    if (!matRef.current) return
+    matRef.current.uniforms.uOpacity.value =
+      ANIM.shaftPeakOpacity * (1 + Math.sin(state.clock.elapsedTime * 0.1) * 0.05)
+  })
 
   return (
     // Group turns the quad to face the room interior (local +z -> world -x);
     // the mesh then leans its long axis down toward the floor, top edge
     // anchored just inside the window face.
     <group position={[6.34, 2.62, 0.6]} rotation={[0, -Math.PI / 2, 0]}>
-      <mesh material={mat} position={[0, -1.95, 0]} rotation={[-0.36, 0, 0]}>
+      <mesh position={[0, -1.95, 0]} rotation={[-0.36, 0, 0]}>
         <planeGeometry args={[2.3, 4.2]} />
+        <shaderMaterial
+          ref={matRef}
+          uniforms={uniforms}
+          vertexShader={/* glsl */ `
+            varying vec2 vUv;
+            void main() {
+              vUv = uv;
+              gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+            }
+          `}
+          fragmentShader={/* glsl */ `
+            uniform vec3 uColor;
+            uniform float uOpacity;
+            varying vec2 vUv;
+            void main() {
+              float along = pow(vUv.y, 1.7);
+              float edge = smoothstep(0.0, 0.18, vUv.x) * smoothstep(1.0, 0.82, vUv.x);
+              gl_FragColor = vec4(uColor, uOpacity * along * edge);
+            }
+          `}
+          transparent
+          depthWrite={false}
+          blending={AdditiveBlending}
+          side={DoubleSide}
+        />
       </mesh>
     </group>
   )

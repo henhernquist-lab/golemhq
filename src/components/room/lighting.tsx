@@ -128,12 +128,15 @@ export function Lighting({ room }: LightingProps) {
       />
 
       {/* ── L4 · Golem accent ──────────────────────────────────── */}
-      {/* Green over the worker zone — the brand reads as an ACCENT layer */}
+      {/* Green over the worker zone — the brand reads as an ACCENT layer.
+          Pass 4: distance pulled in (9 → 6.5) so the tint stays a pool
+          around the workstation instead of washing the whole mid-floor
+          green; the breathing amplitude is unchanged. */}
       <pointLight
         ref={accentRef}
         position={[-1.2, 2.6, -1.0]}
         intensity={16}
-        distance={9}
+        distance={6.5}
         color={COLORS.accentLightColor}
       />
       {/* Under-desk LED wash — paired with the emissive strip on the desk
