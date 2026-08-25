@@ -108,6 +108,13 @@ export interface WorkspaceSnapshot {
   taskProgress: { completed: number; total: number } | null
   /** Newest real mission_event across all missions, else null before first poll. */
   latestEvent: { type: string; ts: string; agent: string | null } | null
+  /**
+   * The raw mission_events window (last 60, newest first) exactly as
+   * /api/agency returned it — the same array per-agent derivations below
+   * consume. Exposed so room-level lenses (thought streams) can bucket by
+   * agent without a second fetch. Empty before the first successful poll.
+   */
+  timeline: MissionEvent[]
 }
 
 // ── Timing constants ─────────────────────────────────────────────────
@@ -146,6 +153,7 @@ export const EMPTY_SNAPSHOT: WorkspaceSnapshot = {
    activeTaskStatus: null,
    taskProgress: null,
    latestEvent: null,
+   timeline: [],
 }
 
 let snapshot: WorkspaceSnapshot = EMPTY_SNAPSHOT
@@ -182,7 +190,8 @@ function notifyIfChanged(next: WorkspaceSnapshot): void {
     prev.missionCount === next.missionCount &&
     prev.activeTaskStatus === next.activeTaskStatus &&
     JSON.stringify(prev.taskProgress) === JSON.stringify(next.taskProgress) &&
-    JSON.stringify(prev.latestEvent) === JSON.stringify(next.latestEvent)
+    JSON.stringify(prev.latestEvent) === JSON.stringify(next.latestEvent) &&
+    JSON.stringify(prev.timeline) === JSON.stringify(next.timeline)
   ) {
     return
   }
@@ -490,6 +499,7 @@ export function composeWorkspaceSnapshot(
     activeTaskStatus,
     taskProgress,
     latestEvent,
+    timeline,
   }
 }
 
