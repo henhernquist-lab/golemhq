@@ -264,15 +264,18 @@ export type StateLightSpec = {
 }
 
 export const STATE_LIGHTS: Record<VisualState, StateLightSpec> = {
-  idle: { color: VISOR_COLORS.idle, intensity: 0.75 },
-  thinking: { color: VISOR_COLORS.thinking, intensity: 0.9 },
-  planning: { color: VISOR_COLORS.thinking, intensity: 0.95 },
-  coding: { color: VISOR_COLORS.typing, intensity: 0.9 },
-  running: { color: VISOR_COLORS.inspecting, intensity: 1.05 },
-  waiting: { color: VISOR_COLORS.waiting, intensity: 0.5 },
+  // Intensity CONTRAST is the at-a-glance carrier across the room: rest
+  // states sit visibly dimmer than working states, so "who's busy" reads
+  // without reading anything. Error keeps its amber pulse (character.tsx).
+  idle: { color: VISOR_COLORS.idle, intensity: 0.55 },
+  thinking: { color: VISOR_COLORS.thinking, intensity: 1.05 },
+  planning: { color: VISOR_COLORS.thinking, intensity: 1.1 },
+  coding: { color: VISOR_COLORS.typing, intensity: 1.1 },
+  running: { color: VISOR_COLORS.inspecting, intensity: 1.2 },
+  waiting: { color: VISOR_COLORS.waiting, intensity: 0.38 },
   success: { color: '#54e88a', intensity: 1.7 }, // flare decays via envelope
-  error: { color: VISOR_COLORS.error, intensity: 0.9 },
-  walking: { color: VISOR_COLORS.walking, intensity: 0.7 },
+  error: { color: VISOR_COLORS.error, intensity: 1.0 },
+  walking: { color: VISOR_COLORS.walking, intensity: 0.65 },
 }
 
 /**

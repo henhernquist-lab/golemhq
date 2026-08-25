@@ -9,6 +9,9 @@ import { Lighting } from './lighting'
 import { CameraRig, type CameraHandle } from './camera'
 import { Furniture } from './furniture'
 import { CharacterController, type WorkerInfo } from './character'
+import { ThoughtMonitorScreen } from './thought-monitor-screen'
+import { ThoughtFloat } from './thought-float'
+import { WorkerCrew } from './worker-crew'
 import { LoadingScreen } from './atelier-loading'
 import { RoomOverlay } from './room-overlay'
 import { EnvironmentLife } from './environment-life'
@@ -98,6 +101,8 @@ export function Scene({ from, state }: SceneProps) {
     }
   }, [])
   const [golemHovered, setGolemHovered] = useState(false)
+  // Selected crew member — earns them a speech bubble until cleared.
+  const [selectedAgentId, setSelectedAgentId] = useState<string | null>(null)
 
   // ── Core systems ──────────────────────────────────────────────
   const store = useRoomState()
@@ -138,6 +143,7 @@ export function Scene({ from, state }: SceneProps) {
     cameraRef.current?.reset()
     cameraRef.current?.followTarget(null)
     setFocusedTarget(null)
+    setSelectedAgentId(null)
   }, [])
 
   const handleFocus = useCallback((target: FocusTarget) => {
@@ -145,19 +151,21 @@ export function Scene({ from, state }: SceneProps) {
     setFocusedTarget(target.id)
   }, [])
 
-  // Escape — command-center muscle memory. Closes the worker HUD first;
-  // otherwise it is Home: glide back and clear the focus state.
+  // Escape — command-center muscle memory. Closes the worker HUD first,
+  // then clears crew selection; otherwise it is Home: glide back and clear
+  // the focus state.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.metaKey || e.ctrlKey || e.altKey) return
       const el = e.target as HTMLElement | null
       if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)) return
       if (hudOpen) setHudOpen(false)
+      else if (selectedAgentId) setSelectedAgentId(null)
       else handleReset()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [hudOpen, handleReset])
+  }, [hudOpen, selectedAgentId, handleReset])
 
   // ── Navigation — the ONLY place the Atelier touches the router ──
   // Objects emit conceptual actions (see navigation.ts); this dispatcher
@@ -327,6 +335,9 @@ export function Scene({ from, state }: SceneProps) {
             target={OFFICE_ROOM.cameraTarget}
           />
           <Furniture />
+          {/* Thought display — real agent streams on the wall's center
+              screen; renders nothing while no agent is live */}
+          <ThoughtMonitorScreen />
           <EnvironmentLife />
           <CharacterController
             store={store}
@@ -337,6 +348,13 @@ export function Scene({ from, state }: SceneProps) {
             onHoverChange={setGolemHovered}
             highlighted={golemHovered}
           />
+          {/* Floating terminal above the worker's head — same stream,
+              fades while walking, gone entirely when idle */}
+          <ThoughtFloat store={store} />
+
+          {/* The rest of the floor — one figure per enabled roster agent,
+              state-driven, bubbles only while active/selected/hovered */}
+          <WorkerCrew selectedId={selectedAgentId} onSelect={setSelectedAgentId} />
 
           {/* Activity manager tick — drives the character's behavior */}
           <ActivityTicker activityManager={activityManager} />

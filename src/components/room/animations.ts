@@ -472,6 +472,25 @@ export function getVisualPose(state: VisualState, time: number, elapsedInState: 
 }
 
 /**
+ * toStandingPose — convert a pose from the seated baseline to standing.
+ *
+ * The base poses are authored seated (the hero owns the desk chair). Crew
+ * figures stand on the open floor, so a crew figure applies this AFTER
+ * getVisualPose(): legs deploy and the seat lift is removed while every
+ * oscillation (breath bob, lean, arm motion) is preserved. The result is
+ * "standing at a work bench", not a new state machine.
+ */
+export function toStandingPose(pose: ActivityPose): ActivityPose {
+  return {
+    ...pose,
+    legsVisible: true,
+    // Keep only the dynamic component of bodyY (bobs/bounce), drop the
+    // seated lift (~0.12) and slumps below zero clamp to level ground.
+    bodyY: Math.max(0, pose.bodyY - 0.12),
+  }
+}
+
+/**
  * Lerp a pose toward a target pose. Used each frame for smooth transitions.
  */
 export function lerpPose(current: ActivityPose, target: ActivityPose, factor: number): ActivityPose {

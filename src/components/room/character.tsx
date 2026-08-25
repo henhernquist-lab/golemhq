@@ -9,6 +9,7 @@ import {
   getBreathingOffset,
   getVisualState,
   getVisualPose,
+  toStandingPose,
   getGlanceMotion,
   lerpPose,
   NEUTRAL_POSE,
@@ -21,6 +22,7 @@ import { useWalkingController, getWalkingAnimation } from './walking-controller'
 import type { RoomStore } from './room-state'
 import { useActivitySnapshot } from './room-state'
 import { ContactShadow } from './contact-shadow'
+import { golemGeometries, golemMaterials, HERO_VARIANT, type GolemVariant } from './character-resources'
 import type { Position, Activity } from './types'
 
 // ───────────────────────────────────────────────────────────────────
@@ -72,7 +74,8 @@ export interface WorkerInfo {
 
 interface CharacterControllerProps {
   store: RoomStore
-  walker: ReturnType<typeof useWalkingController>
+  /** Hero only — crew figures never walk and omit this. */
+  walker?: ReturnType<typeof useWalkingController>
   spawnPosition?: Position
   info?: WorkerInfo
   /** Fired when the character model itself is clicked (opens the worker HUD). */
@@ -81,6 +84,28 @@ interface CharacterControllerProps {
   onHoverChange?: (hovered: boolean) => void
   /** True while the pointer is over Golem — soft emissive lift. */
   highlighted?: boolean
+  /**
+   * Deterministic per-figure variation (proportions + oscillator phase).
+   * Omitted → the hero Golem, unvaried.
+   */
+  variant?: GolemVariant
+  /** Face this way when placed (crew figures stand at an assigned spot). */
+  rotationY?: number
+  /**
+   * Crew mode — drive activity/station directly instead of through the
+   * store + walking controller. Crew figures never walk; they own one
+   * fixed spot and their state comes from real agent live data.
+   */
+  activityOverride?: Activity | null
+  stationOverride?: string | null
+  /**
+   * Speech-bubble gate. DOM overlays cost real frame budget, so a figure
+   * renders its bubble only when something justifies it: the hero always;
+   * crew figures only while active, selected or hovered (see WorkerCrew).
+   */
+  bubbleVisible?: boolean
+  /** Explicit bubble lines (crew mode). Falls back to the derived fragments. */
+  bubbleLines?: string[] | null
 }
 
 export function CharacterController({
@@ -91,6 +116,12 @@ export function CharacterController({
   onCharacterClick,
   onHoverChange,
   highlighted = false,
+  variant = HERO_VARIANT,
+  rotationY = 0,
+  activityOverride = null,
+  stationOverride = null,
+  bubbleVisible = true,
+  bubbleLines = null,
 }: CharacterControllerProps) {
   const groupRef = useRef<THREE.Group>(null)
   const headRef = useRef<THREE.Group>(null)
@@ -116,11 +147,14 @@ export function CharacterController({
   const tmpColor = useMemo(() => new THREE.Color(), [])
 
   // Status label visibility
-  const { activity, label } = useActivitySnapshot(store)
+  const { activity: storeActivity, label } = useActivitySnapshot(store)
+  const activity = activityOverride ?? storeActivity
   const showLabel = activity !== 'walking'
 
   // ── Speech-bubble fragments — real state only, no filler ────────
   const fragments = useMemo(() => {
+    // Crew mode supplies its lines directly — real agent context only.
+    if (bubbleLines) return bubbleLines
     // In the error state the bubble shows the real failure reason (if the
     // failed run recorded one) alongside the "Stuck" label — nothing else,
     // and never a fabricated detail when no reason exists.
@@ -134,7 +168,7 @@ export function CharacterController({
     if (info?.missionLine) f.push(info.missionLine)
     if (info?.taskLine) f.push(info.taskLine)
     return f.length > 0 ? f : ['Idle']
-  }, [label, info, activity])
+  }, [bubbleLines, label, info, activity])
 
   // Render side uses modulo, so a stale index is always safe when the
   // fragment list shrinks — no sync reset needed.
@@ -167,18 +201,31 @@ export function CharacterController({
   // R3F's delta argument, not clock.getDelta() — getDelta() measures since
   // the LAST getDelta() call anywhere, and several useFrame callbacks share
   // the clock, so each caller saw a near-zero slice (walking barely moved).
+  // Crew-mode elapsed clock + change detection (activity switches reset it,
+  // exactly like the store does for the hero).
+  const overrideElapsedRef = useRef(0)
+  const lastOverrideActivityRef = useRef<Activity | null>(activityOverride)
+
   useFrame((state, delta) => {
     if (!groupRef.current) return
-    const t = state.clock.elapsedTime
+    // Variant phase desynchronizes EVERY time-based oscillator of this
+    // figure from the others in the room — clones stop moving in lockstep
+    // without touching any rate table.
+    const t = state.clock.elapsedTime + variant.phase
+
+    if (activityOverride !== lastOverrideActivityRef.current) {
+      lastOverrideActivityRef.current = activityOverride
+      overrideElapsedRef.current = 0
+    }
 
     // Framerate-independent exponential smoothing: k converges to the same
     // value per second regardless of frame timing.
-    const transitioning = store.character.transitionProgress < 1
+    const transitioning = !activityOverride && store.character.transitionProgress < 1
     const blendK = 1 - Math.exp(-(transitioning ? ANIM.blendRateActive : ANIM.blendRateSettled) * delta)
     const glanceK = 1 - Math.exp(-4.5 * delta)
 
-    const isWalking = walker.tick(delta, groupRef.current)
-    const currentActivity = store.getActivity()
+    const isWalking = !activityOverride && walker ? walker.tick(delta, groupRef.current) : false
+    const currentActivity = activityOverride ?? store.getActivity()
 
     // ── Pose computation ─────────────────────────────────────────
     // Agent 1's visual-state contract: interpret (activity, station)
@@ -208,14 +255,24 @@ export function CharacterController({
         bodyLeanX: 0.03,
       }
     } else {
-      visualState = getVisualState(currentActivity, store.character.stationId)
-      const elapsedInState = store.character.activityElapsed
+      visualState = getVisualState(currentActivity, activityOverride ? stationOverride : store.character.stationId)
+      const elapsedInState = activityOverride
+        ? overrideElapsedRef.current
+        : store.character.activityElapsed
       targetPose = getVisualPose(visualState, t, elapsedInState)
+      // Crew figures own a floor spot, not the chair: seated-baseline
+      // poses convert to their standing equivalents.
+      if (activityOverride) {
+        overrideElapsedRef.current += delta
+        targetPose = toStandingPose(targetPose)
+      }
     }
 
     // Breathing — always layered on top, characterized per state
     // (calm at rest, quietly faster while running, shallow when strained).
     targetPose.bodyY += getBreathingOffset(t, visualState)
+    // Variant resting bias — a whisper of posture difference between figures.
+    if (!isWalking) targetPose.bodyLeanX += variant.leanBias
 
     // Blend the base pose, then the additive attention layer. Glances ride
     // ON TOP of the posture: they never rewrite it, they decorate it.
@@ -262,8 +319,8 @@ export function CharacterController({
       bodyRef.current.rotation.x = pose.bodyLeanX
       // Hover response — the figure leans a hair toward you (2% scale,
       // eased by the same boost that lifts the emissives). Tactile, not
-      // cartoonish.
-      const s = 1 + hoverBoostRef.current * 0.02
+      // cartoonish. Variant stature rides along.
+      const s = (1 + hoverBoostRef.current * 0.02) * variant.stature
       bodyRef.current.scale.set(s, s, s)
     }
 
@@ -294,13 +351,13 @@ export function CharacterController({
         intensityTarget += Math.sin(t * 0.4) * 0.08 // slow dim breath
         break
       case 'success': {
-        const env = Math.exp(-store.character.activityElapsed / ANIM.successFlashDecay)
+        const env = Math.exp(-(activityOverride ? overrideElapsedRef.current : store.character.activityElapsed) / ANIM.successFlashDecay)
         intensityTarget = 0.85 + env
         colorTarget = '#54e88a'
         break
       }
       case 'error': {
-        intensityTarget = 0.9 + Math.sin(t * 6) * 0.22
+        intensityTarget = 1.0 + Math.sin(t * 6) * 0.3
         // Peaks lean toward red, then relax back — restrained warning
         colorTarget = Math.sin(t * 6) > 0.55 ? '#ff6a3d' : spec.color
         break
@@ -340,7 +397,8 @@ export function CharacterController({
         coreIntensity = 0.9 * blink
       } else if (visualState === 'success') {
         coreColor = '#aef5c8'
-        coreIntensity = 0.7 + Math.exp(-store.character.activityElapsed / ANIM.successFlashDecay) * 1.1
+        const elapsed = activityOverride ? overrideElapsedRef.current : store.character.activityElapsed
+        coreIntensity = 0.7 + Math.exp(-elapsed / ANIM.successFlashDecay) * 1.1
       }
       coreMatRef.current.emissive.lerp(tmpColor.set(coreColor), 0.15)
       coreMatRef.current.emissiveIntensity +=
@@ -358,16 +416,24 @@ export function CharacterController({
     }
   })
 
+  const geo = golemGeometries()
+  const mat = golemMaterials()
+  const hs = variant.headScale
+  const stance = variant.stance
+
   return (
     <group
       ref={groupRef}
       position={spawnPosition}
+      rotation-y={rotationY}
       onClick={handleClick}
       onPointerOver={handleOver}
       onPointerOut={handleOut}
     >
-      {/* Speech bubble — rotates through real status fragments */}
-      {showLabel && (
+      {/* Speech bubble — DOM overlay, so it renders ONLY when this figure
+          justifies one (hero always; crew while active/selected/hovered).
+          Seventeen always-on overlays would dominate the frame budget. */}
+      {showLabel && bubbleVisible && (
         <Html
           position={[0, 2.32, 0]}
           center
@@ -390,55 +456,37 @@ export function CharacterController({
       {/* Body group — breathing + lean moves this, not the root.
           Silhouette: hip block → waist band → tapered torso → shoulder
           yoke breaks the pill shape into a designed figure; segmented
-          limbs with wrist rings and grounded feet finish it. */}
+          limbs with wrist rings and grounded feet finish it.
+          Geometry/materials are SHARED singletons (character-resources) —
+          N figures cost N transforms, not N buffers. castShadow is kept
+          only on the five large masses; limb shadows are invisible at
+          room scale and each caster costs a shadow-pass draw per figure. */}
       <group ref={bodyRef}>
         {/* Pelvis / hip block */}
-        <mesh position={[0, 0.62, 0]} castShadow>
-          <boxGeometry args={[0.44, 0.26, 0.34]} />
-          <meshStandardMaterial color={COLORS.characterJoint} roughness={0.5} metalness={0.3} />
-        </mesh>
+        <mesh position={[0, 0.62, 0]} geometry={geo.pelvis} material={mat.joint} castShadow />
 
         {/* Under-suit waist band — separates hips from torso so the
             midsection reads as constructed, not extruded */}
-        <mesh position={[0, 0.83, 0]} castShadow>
-          <cylinderGeometry args={[0.21, 0.23, 0.12, 16]} />
-          <meshStandardMaterial color={COLORS.characterTrim} roughness={0.55} metalness={0.25} />
-        </mesh>
+        <mesh position={[0, 0.83, 0]} geometry={geo.waist} material={mat.trim} />
 
         {/* Lower torso — narrower than the chest above it: the taper is
             what makes the silhouette read as anatomy */}
-        <mesh position={[0, 1.04, 0]} castShadow>
-          <capsuleGeometry args={[0.27, 0.2, 8, 16]} />
-          <meshStandardMaterial color={COLORS.characterBody} roughness={0.45} metalness={0.2} />
-        </mesh>
+        <mesh position={[0, 1.04, 0]} geometry={geo.lowerTorso} material={mat.body} castShadow />
 
         {/* Chest — the broad mass of the figure */}
-        <mesh position={[0, 1.28, 0]} castShadow>
-          <capsuleGeometry args={[0.34, 0.32, 8, 16]} />
-          <meshStandardMaterial color={COLORS.characterBody} roughness={0.42} metalness={0.22} />
-        </mesh>
+        <mesh position={[0, 1.28, 0]} geometry={geo.chest} material={mat.body} castShadow />
 
         {/* Shoulder yoke — widens the top line; the arm caps sit proud of it */}
-        <mesh position={[0, 1.47, 0]} castShadow>
-          <boxGeometry args={[0.88, 0.11, 0.3]} />
-          <meshStandardMaterial color={COLORS.characterShell} roughness={0.4} metalness={0.3} />
-        </mesh>
+        <mesh position={[0, 1.47, 0]} geometry={geo.yoke} material={mat.shell} castShadow />
         {([-1, 1] as const).map((side) => (
-          <mesh key={`cap${side}`} position={[side * 0.41, 1.47, 0]} castShadow>
-            <sphereGeometry args={[0.125, 16, 12]} />
-            <meshStandardMaterial color={COLORS.characterShell} roughness={0.38} metalness={0.32} />
-          </mesh>
+          <mesh key={`cap${side}`} position={[side * 0.41 * stance, 1.47, 0]} geometry={geo.shoulderCap} material={mat.shell} />
         ))}
 
         {/* Chest plate — lighter shell panel over the core */}
-        <mesh position={[0, 1.3, 0.3]} castShadow>
-          <boxGeometry args={[0.44, 0.3, 0.09]} />
-          <meshStandardMaterial color={COLORS.characterShell} roughness={0.42} metalness={0.25} />
-        </mesh>
+        <mesh position={[0, 1.3, 0.3]} geometry={geo.chestPlate} material={mat.shell} />
 
         {/* Chest status stripe — emissive tracks the visual state */}
-        <mesh position={[0, 1.4, 0.35]}>
-          <boxGeometry args={[0.36, 0.025, 0.02]} />
+        <mesh position={[0, 1.4, 0.35]} geometry={geo.stripe}>
           <meshStandardMaterial
             ref={stripeMatRef}
             color={COLORS.characterAccent}
@@ -450,8 +498,7 @@ export function CharacterController({
         </mesh>
 
         {/* Core spark — one bright point under the stripe */}
-        <mesh position={[0, 1.24, 0.352]} rotation={[Math.PI / 2, 0, 0]}>
-          <cylinderGeometry args={[0.028, 0.028, 0.015, 12]} />
+        <mesh position={[0, 1.24, 0.352]} rotation={[Math.PI / 2, 0, 0]} geometry={geo.spark}>
           <meshStandardMaterial
             ref={sparkMatRef}
             color={COLORS.primaryGlow}
@@ -464,12 +511,8 @@ export function CharacterController({
 
         {/* Back core module with status lamp — carries the state when
             the camera is behind the worker */}
-        <mesh position={[0, 1.42, -0.31]} castShadow>
-          <boxGeometry args={[0.18, 0.13, 0.06]} />
-          <meshStandardMaterial color={COLORS.characterJoint} roughness={0.45} metalness={0.35} />
-        </mesh>
-        <mesh position={[0, 1.42, -0.345]} rotation={[0, Math.PI, 0]}>
-          <planeGeometry args={[0.13, 0.028]} />
+        <mesh position={[0, 1.42, -0.31]} geometry={geo.backCore} material={mat.joint} />
+        <mesh position={[0, 1.42, -0.345]} rotation={[0, Math.PI, 0]} geometry={geo.coreLamp}>
           <meshStandardMaterial
             ref={coreMatRef}
             color={COLORS.primaryGlow}
@@ -481,31 +524,22 @@ export function CharacterController({
         </mesh>
 
         {/* Neck — tapered, dark under-suit so the head floats slightly */}
-        <mesh position={[0, 1.67, 0]}>
-          <cylinderGeometry args={[0.07, 0.095, 0.12, 12]} />
-          <meshStandardMaterial color={COLORS.characterTrim} roughness={0.5} metalness={0.35} />
-        </mesh>
+        <mesh position={[0, 1.67, 0]} geometry={geo.neck} material={mat.trim} />
 
-        {/* Head group — rotates for look-around; glance layer adds on top */}
-        <group ref={headRef} position={[0, 1.78, 0]}>
+        {/* Head group — rotates for look-around; glance layer adds on top.
+            headScale is the strongest at-distance identity cue. */}
+        <group ref={headRef} position={[0, 1.78, 0]} scale={[hs, hs, hs]}>
           {/* Skull — brushed silver, very slightly egg-shaped (taller than
               deep) so rim light shapes it from every orbit angle */}
-          <mesh castShadow scale={[1, 1.05, 0.95]}>
-            <sphereGeometry args={[0.27, 28, 24]} />
-            <meshStandardMaterial color={COLORS.characterHead} roughness={0.3} metalness={0.8} envMapIntensity={1.15} />
-          </mesh>
+          <mesh castShadow scale={[1, 1.05, 0.95]} geometry={geo.skull} material={mat.head} />
           {/* Brow ridge — a dark band just above the visor; gives the face
               an expression line without any cartoon features */}
-          <mesh>
-            <sphereGeometry args={[0.275, 24, 12, Math.PI / 4, Math.PI / 2, 0.98, 0.16]} />
-            <meshStandardMaterial color={COLORS.characterTrim} roughness={0.45} metalness={0.55} side={THREE.DoubleSide} />
-          </mesh>
+          <mesh geometry={geo.brow} material={mat.browTrim} />
           {/* Visor — a curved sphere-segment hugging only the FRONT of the
               head (phi arc centered on +Z, a band at eye level). Radius is
               just proud of the skull so it never z-fights. Emissive
               color/intensity are driven per visual state via visorMatRef. */}
-          <mesh>
-            <sphereGeometry args={[0.282, 24, 16, Math.PI / 4, Math.PI / 2, 1.14, 0.46]} />
+          <mesh geometry={geo.visor}>
             <meshStandardMaterial
               ref={visorMatRef}
               color={COLORS.monitorScreen}
@@ -518,68 +552,29 @@ export function CharacterController({
           </mesh>
           {/* Ear pods — small dark discs anchoring the head sides */}
           {([-1, 1] as const).map((side) => (
-            <mesh key={`ear${side}`} position={[side * 0.255, 0.01, 0]} rotation={[0, 0, Math.PI / 2]}>
-              <cylinderGeometry args={[0.055, 0.055, 0.035, 14]} />
-              <meshStandardMaterial color={COLORS.characterJoint} roughness={0.4} metalness={0.5} />
-            </mesh>
+            <mesh key={`ear${side}`} position={[side * 0.255 * hs, 0.01, 0]} rotation={[0, 0, Math.PI / 2]} geometry={geo.earPod} material={mat.joint} />
           ))}
         </group>
 
         {/* Left arm — shoulder pivot; segmented upper/fore/hand with a
             baked elbow bend so relaxed arms read natural, not ramrod */}
-        <group ref={leftArmRef} position={[-0.42, 1.45, 0]}>
-          <mesh castShadow>
-            <sphereGeometry args={[0.115, 14, 14]} />
-            <meshStandardMaterial color={COLORS.characterShell} roughness={0.4} metalness={0.3} />
-          </mesh>
-          <mesh position={[0, -0.18, 0]} castShadow>
-            <capsuleGeometry args={[0.068, 0.2, 6, 12]} />
-            <meshStandardMaterial color={COLORS.characterLimb} roughness={0.55} metalness={0.12} />
-          </mesh>
-          <mesh position={[0, -0.32, 0.008]} castShadow>
-            <sphereGeometry args={[0.066, 12, 12]} />
-            <meshStandardMaterial color={COLORS.characterJoint} roughness={0.45} metalness={0.3} />
-          </mesh>
-          <mesh position={[0, -0.46, 0.028]} castShadow>
-            <capsuleGeometry args={[0.058, 0.2, 6, 12]} />
-            <meshStandardMaterial color={COLORS.characterLimb} roughness={0.55} metalness={0.12} />
-          </mesh>
-          <mesh position={[0, -0.58, 0.032]}>
-            <cylinderGeometry args={[0.052, 0.055, 0.03, 12]} />
-            <meshStandardMaterial color={COLORS.characterTrim} roughness={0.5} metalness={0.3} />
-          </mesh>
-          <mesh position={[0, -0.65, 0.035]} castShadow>
-            <boxGeometry args={[0.082, 0.1, 0.068]} />
-            <meshStandardMaterial color={COLORS.characterJoint} roughness={0.5} metalness={0.25} />
-          </mesh>
+        <group ref={leftArmRef} position={[-0.42 * stance, 1.45, 0]}>
+          <mesh geometry={geo.armShoulder} material={mat.shell} />
+          <mesh position={[0, -0.18, 0]} geometry={geo.upperArm} material={mat.limb} />
+          <mesh position={[0, -0.32, 0.008]} geometry={geo.elbow} material={mat.joint} />
+          <mesh position={[0, -0.46, 0.028]} geometry={geo.foreArm} material={mat.limb} />
+          <mesh position={[0, -0.58, 0.032]} geometry={geo.wristRing} material={mat.trim} />
+          <mesh position={[0, -0.65, 0.035]} geometry={geo.hand} material={mat.joint} />
         </group>
 
         {/* Right arm — mirror of the left */}
-        <group ref={rightArmRef} position={[0.42, 1.45, 0]}>
-          <mesh castShadow>
-            <sphereGeometry args={[0.115, 14, 14]} />
-            <meshStandardMaterial color={COLORS.characterShell} roughness={0.4} metalness={0.3} />
-          </mesh>
-          <mesh position={[0, -0.18, 0]} castShadow>
-            <capsuleGeometry args={[0.068, 0.2, 6, 12]} />
-            <meshStandardMaterial color={COLORS.characterLimb} roughness={0.55} metalness={0.12} />
-          </mesh>
-          <mesh position={[0, -0.32, 0.008]} castShadow>
-            <sphereGeometry args={[0.066, 12, 12]} />
-            <meshStandardMaterial color={COLORS.characterJoint} roughness={0.45} metalness={0.3} />
-          </mesh>
-          <mesh position={[0, -0.46, 0.028]} castShadow>
-            <capsuleGeometry args={[0.058, 0.2, 6, 12]} />
-            <meshStandardMaterial color={COLORS.characterLimb} roughness={0.55} metalness={0.12} />
-          </mesh>
-          <mesh position={[0, -0.58, 0.032]}>
-            <cylinderGeometry args={[0.052, 0.055, 0.03, 12]} />
-            <meshStandardMaterial color={COLORS.characterTrim} roughness={0.5} metalness={0.3} />
-          </mesh>
-          <mesh position={[0, -0.65, 0.035]} castShadow>
-            <boxGeometry args={[0.082, 0.1, 0.068]} />
-            <meshStandardMaterial color={COLORS.characterJoint} roughness={0.5} metalness={0.25} />
-          </mesh>
+        <group ref={rightArmRef} position={[0.42 * stance, 1.45, 0]}>
+          <mesh geometry={geo.armShoulder} material={mat.shell} />
+          <mesh position={[0, -0.18, 0]} geometry={geo.upperArm} material={mat.limb} />
+          <mesh position={[0, -0.32, 0.008]} geometry={geo.elbow} material={mat.joint} />
+          <mesh position={[0, -0.46, 0.028]} geometry={geo.foreArm} material={mat.limb} />
+          <mesh position={[0, -0.58, 0.032]} geometry={geo.wristRing} material={mat.trim} />
+          <mesh position={[0, -0.65, 0.035]} geometry={geo.hand} material={mat.joint} />
         </group>
 
         {/* Leg rig — scales in/out of the hips on sit↔stand instead of
@@ -590,25 +585,13 @@ export function CharacterController({
             <group
               key={`leg${side}`}
               ref={side === -1 ? leftLegRef : rightLegRef}
-              position={[side * 0.18, 0.65, 0]}
+              position={[side * 0.18 * stance, 0.65, 0]}
             >
-              <mesh position={[0, -0.19, 0]} castShadow>
-                <capsuleGeometry args={[0.1, 0.22, 6, 12]} />
-                <meshStandardMaterial color={COLORS.characterLimb} roughness={0.55} metalness={0.12} />
-              </mesh>
-              <mesh position={[0, -0.33, 0]} castShadow>
-                <sphereGeometry args={[0.085, 12, 12]} />
-                <meshStandardMaterial color={COLORS.characterJoint} roughness={0.45} metalness={0.3} />
-              </mesh>
-              <mesh position={[0, -0.46, 0]} castShadow>
-                <capsuleGeometry args={[0.078, 0.22, 6, 12]} />
-                <meshStandardMaterial color={COLORS.characterLimb} roughness={0.55} metalness={0.12} />
-              </mesh>
+              <mesh position={[0, -0.19, 0]} geometry={geo.thigh} material={mat.limb} />
+              <mesh position={[0, -0.33, 0]} geometry={geo.knee} material={mat.joint} />
+              <mesh position={[0, -0.46, 0]} geometry={geo.shin} material={mat.limb} />
               {/* Foot plate — grounds the stance, toes forward */}
-              <mesh position={[0, -0.6, 0.05]} castShadow>
-                <boxGeometry args={[0.145, 0.055, 0.23]} />
-                <meshStandardMaterial color={COLORS.characterJoint} roughness={0.5} metalness={0.3} />
-              </mesh>
+              <mesh position={[0, -0.6, 0.05]} geometry={geo.foot} material={mat.joint} />
             </group>
           ))}
         </group>
