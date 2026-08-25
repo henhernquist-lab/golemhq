@@ -10,7 +10,7 @@
 
 import type { RoomEventType } from './types'
 import type { WorkerInfo } from './character'
-import type { WorkspacePhase, WorkspaceSnapshot } from '../../lib/workspace-state'
+import { currentModelOf, type WorkspacePhase, type WorkspaceSnapshot } from '../../lib/workspace-state'
 
 /**
  * The single mapping from a derived workspace phase to a room event.
@@ -55,13 +55,21 @@ export function workerInfoFromSnapshot(
   snap: WorkspaceSnapshot,
   entry: { surface?: string; state?: 'working' | 'idle' },
 ): WorkerInfo {
-  const topModel = snap.usageToday?.topModel ?? undefined
+  // Freshness-gated (currentModelOf): usage_log rows persist forever, so an
+  // ungated fallback here once had the Room saying "Chat · <retired model>"
+  // off a days-old row. No fresh signal → no model line at all.
+  const topModel = currentModelOf(snap) ?? undefined
   const requests = snap.usageToday?.requests ?? null
-  const modelLine = topModel ? `${topModel} · ${requests ?? 0} req today` : undefined
+  const modelLine =
+    topModel !== undefined
+      ? requests !== null
+        ? `${topModel} · ${requests} req today`
+        : topModel // request count unseen this poll — show the name only
+      : undefined
 
   let recentActivityLine: string | undefined
-  const at = snap.activity?.at
-  if (at) {
+  if (snap.activity?.isActive && snap.activity.at) {
+    const at = snap.activity.at
     const mins = Math.max(0, Math.round((Date.now() - new Date(at).getTime()) / 60000))
     const ago = mins < 1 ? 'just now' : mins < 60 ? `${mins}m ago` : `${Math.floor(mins / 60)}h ago`
     const modeLabel = snap.activity?.mode ? snap.activity.mode[0].toUpperCase() + snap.activity.mode.slice(1) : 'Activity'

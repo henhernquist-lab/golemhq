@@ -19,6 +19,7 @@
 import { useSyncExternalStore } from 'react'
 import type { WorkspacePhase, WorkspaceSnapshot } from '../../lib/workspace-state'
 import {
+  currentModelOf,
   getWorkspaceSnapshot,
   subscribeWorkspaceState,
   EMPTY_SNAPSHOT,
@@ -107,7 +108,9 @@ export function deriveGolemVisual(snap: WorkspaceSnapshot): GolemVisualContext {
     reason: reasonFor(snap),
     activeAgent: busy ? busy.name : null,
     activeTask: busy?.currentTaskTitle ?? null,
-    currentModel: snap.activity?.modelLabel ?? snap.usageToday?.topModel ?? null,
+    // Freshness-gated (see currentModelOf): a stale usage_log row must not
+    // put a retired model's name in the HUD as if it were running now.
+    currentModel: currentModelOf(snap),
     progress: snap.taskProgress,
     terminalActivity: snap.terminals,
     latestEvent: snap.latestEvent,

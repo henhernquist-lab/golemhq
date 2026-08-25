@@ -589,6 +589,27 @@ export function getWorkspaceSnapshot(): WorkspaceSnapshot {
   return snapshot
 }
 
+/**
+ * The model a surface may honestly present as "in use".
+ *
+ * Two sources, both gated on freshness:
+ *   1. /api/activity/recent's modelLabel — only while isActive (the API's own
+ *      5-minute window). usage_log rows persist forever and are written in
+ *      stream onFinish only, so an old row names whatever ran hours ago;
+ *      presenting it as current is how the Room ended up advertising a
+ *      provider-retired model that now 404s.
+ *   2. Today's top model — only when today actually has >0 requests.
+ * Null when neither justifies a label — never fall back to a stale name.
+ */
+export function currentModelOf(snap: WorkspaceSnapshot): string | null {
+  if (snap.activity?.isActive && snap.activity.modelLabel) return snap.activity.modelLabel
+  const usage = snap.usageToday
+  if (usage && usage.requests !== null && usage.requests > 0 && usage.topModel) {
+    return usage.topModel
+  }
+  return null
+}
+
 export function subscribeWorkspaceState(listener: () => void): () => void {
   listeners.add(listener)
   ensurePolling()

@@ -13,7 +13,7 @@
 
 import { useSyncExternalStore } from 'react'
 import type { WorkspaceSnapshot } from '../../lib/workspace-state'
-import { getWorkspaceSnapshot, subscribeWorkspaceState, EMPTY_SNAPSHOT } from '../../lib/workspace-state'
+import { currentModelOf, getWorkspaceSnapshot, subscribeWorkspaceState, EMPTY_SNAPSHOT } from '../../lib/workspace-state'
 import type { GolemVisualState } from './golem-visual-state'
 
 /** One mid-run agent, flattened for display. */
@@ -102,7 +102,9 @@ export function deriveAtelierDisplay(snap: WorkspaceSnapshot): AtelierDisplaySta
     snap.missionCount !== null ||
     snap.activity !== null
 
-  const model = snap.activity?.modelLabel ?? snap.usageToday?.topModel ?? null
+  // Freshness-gated via the store's single helper — same rule the Golem HUD
+  // applies, so the two displays cannot disagree about the model in use.
+  const model = currentModelOf(snap)
 
   const errParts = [snap.activity?.errorSource, snap.activity?.errorReason].filter(
     (p): p is string => typeof p === 'string' && p.trim().length > 0,
