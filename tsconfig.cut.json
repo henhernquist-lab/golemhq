@@ -1,0 +1,24 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": { "incremental": false },
+  "include": [
+    "next-env.d.ts",
+    "src/app/layout.tsx",
+    "src/app/page.tsx",
+    "src/app/forge/page.tsx",
+    "src/components/left-sidebar.tsx",
+    "src/components/top-bar.tsx",
+    "src/components/command-palette.tsx",
+    "src/components/mobile/MobileNav.tsx",
+    "src/components/dashboard/mode-launcher.tsx",
+    "src/lib/lab/overnight-provision.ts",
+    "src/lib/missions/scheduler.ts",
+    "src/lib/missions/planner.ts",
+    "src/lib/missions/store.ts",
+    "src/app/api/missions/start/route.ts",
+    "src/app/api/missions/[id]/dispatch/route.ts",
+    "src/lib/github.ts",
+    "src/app/m/inbox/page.tsx",
+    "src/app/m/tools/page.tsx"
+  ]
+}

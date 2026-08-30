@@ -1,5 +1,4 @@
-import { commitFiles } from '@/lib/github'
-import { getDefaultBranch, readRepoFile } from '@/lib/cruise/github-actions'
+import { commitFiles, getDefaultBranch, readRepoFile } from '@/lib/github'
 import {
   overnightRunnerFiles,
   overnightManagedVersion,

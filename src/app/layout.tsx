@@ -5,7 +5,6 @@ import { SessionProvider } from 'next-auth/react'
 import { auth } from '@/lib/auth'
 import { AmbientBackground } from '@/components/ambient-background'
 import { CommandPalette, CommandPaletteHint } from '@/components/command-palette'
-import { TerminalOverlay } from '@/components/terminal/terminal-overlay'
 import { GrimoireFloatingPanel } from '@/components/grimoire-floating-panel'
 import { GolemMascot } from '@/components/golem/golem-mascot'
 import { GolemStateProvider } from '@/components/golem/golem-state-context'
@@ -81,7 +80,6 @@ export default async function RootLayout({
             {children}
             <CommandPalette />
             <CommandPaletteHint />
-            <TerminalOverlay />
             <GrimoireFloatingPanel />
             <GolemMascot />
           </GolemStateProvider>

@@ -388,3 +388,40 @@ export async function createPullRequest(
     return { pr: null, error: String(e) }
   }
 }
+
+// Resolves a repo's default branch — used by the Lab overnight-run provisioner
+// to know which branch a workflow file must live on to be dispatchable.
+export async function getDefaultBranch(
+  token: string,
+  owner: string,
+  repo: string,
+): Promise<{ branch: string | null; error: string | null }> {
+  try {
+    const res = await ghFetch(token, `/repos/${owner}/${repo}`)
+    if (!res.ok) return { branch: null, error: `GitHub API error ${res.status}` }
+    const data = (await res.json()) as { default_branch?: string }
+    return { branch: data.default_branch ?? null, error: null }
+  } catch (e) {
+    return { branch: null, error: String(e) }
+  }
+}
+
+// Reads a file's decoded content at a path, or null if it doesn't exist (404
+// is not an error here — a missing file is an expected, checkable state).
+export async function readRepoFile(
+  token: string,
+  owner: string,
+  repo: string,
+  path: string,
+): Promise<{ content: string | null; error: string | null }> {
+  try {
+    const res = await ghFetch(token, `/repos/${owner}/${repo}/contents/${path}`)
+    if (res.status === 404) return { content: null, error: null }
+    if (!res.ok) return { content: null, error: `GitHub API error ${res.status}` }
+    const data = (await res.json()) as { content?: string; encoding?: string }
+    if (!data.content) return { content: null, error: null }
+    return { content: Buffer.from(data.content, 'base64').toString('utf-8'), error: null }
+  } catch (e) {
+    return { content: null, error: String(e) }
+  }
+}

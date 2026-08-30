@@ -1,6 +1,5 @@
 'use client'
 
-import { motion, AnimatePresence } from 'framer-motion'
 import { useState } from 'react'
 import Link from 'next/link'
 import { usePathname, useSearchParams } from 'next/navigation'
@@ -12,13 +11,8 @@ import {
   Brain,
   Settings,
   BarChart3,
-  Box,
   Home,
-  Wand2,
   GitBranch,
-  ListTree,
-  ChevronDown,
-  Network,
   type LucideIcon,
 } from 'lucide-react'
 import { GolemLogo } from './golem-logo'
@@ -45,15 +39,9 @@ const SECTIONS: { title: string; items: NavItem[] }[] = [
     ],
   },
   {
-    // Batch 8.5: Forge, Missions, and Agency are one tabbed workspace now
-    // (see src/app/forge/page.tsx's `primaryTab`) — these three entries all
-    // deep-link into it via `?tab=`, they no longer visit separate pages.
     title: 'Workspace',
     items: [
-      { href: '/forge', icon: Swords, label: 'The Forge', desc: 'Coding agent, missions, and agency — one workspace' },
-      { href: '/forge?tab=missions', icon: ListTree, label: 'Missions', desc: 'The real mission spine — tasks, roster, evidence' },
-      { href: '/forge?tab=agency', icon: Network, label: 'Agency', desc: 'Org chart, pause/resume, real functional audits' },
-      { href: '/scribe', icon: Wand2, label: 'Prompt Engineer', desc: 'Prompt engineering lab' },
+      { href: '/forge', icon: Swords, label: 'The Forge', desc: 'Coding agent and mission command' },
       { href: '/lab', icon: FlaskConical, label: 'Lab', desc: 'Experiments and overnight runs' },
     ],
   },
@@ -73,12 +61,6 @@ const SECTIONS: { title: string; items: NavItem[] }[] = [
     ],
   },
 ]
-
-/** Demoted, low-traffic destinations — present but not competing for primary attention. */
-const MORE_SECTION: { title: string; items: NavItem[] } = {
-  title: 'More',
-  items: [{ href: '/golem', icon: Box, label: 'The Room', desc: 'Golem HQ 3D workspace — real agent activity' }],
-}
 
 function NavLink({ item, isActive }: { item: NavItem; isActive: boolean }) {
   const Icon = item.icon
@@ -123,7 +105,6 @@ export function LeftSidebar({ agentStatus }: LeftSidebarProps) {
   }
 
   const [createRepoOpen, setCreateRepoOpen] = useState(false)
-  const [moreOpen, setMoreOpen] = useState(false)
 
   return (
     <aside className="flex h-full w-[260px] flex-col border-r border-border bg-surface-secondary">
@@ -169,34 +150,6 @@ export function LeftSidebar({ agentStatus }: LeftSidebarProps) {
             </div>
           ))}
         </nav>
-
-        {/* Secondary / demoted nav — present but out of the way */}
-        <div>
-          <button
-            onClick={() => setMoreOpen((v) => !v)}
-            className="flex w-full items-center justify-between px-2 font-mono text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/70 transition-colors hover:text-foreground"
-          >
-            {MORE_SECTION.title}
-            <ChevronDown className={`h-3 w-3 transition-transform ${moreOpen ? 'rotate-180' : ''}`} />
-          </button>
-          <AnimatePresence initial={false}>
-            {moreOpen && (
-              <motion.div
-                initial={{ height: 0, opacity: 0 }}
-                animate={{ height: 'auto', opacity: 1 }}
-                exit={{ height: 0, opacity: 0 }}
-                className="overflow-hidden"
-              >
-                <div className="mt-2 space-y-0.5">
-                  {MORE_SECTION.items.map((item) => (
-                    <NavLink key={item.href} item={item} isActive={isNavItemActive(item.href)} />
-                  ))}
-                </div>
-              </motion.div>
-            )}
-          </AnimatePresence>
-        </div>
-
       </div>
       <CreateRepoModal open={createRepoOpen} onClose={() => setCreateRepoOpen(false)} />
     </aside>
