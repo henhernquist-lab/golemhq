@@ -1,14 +1,12 @@
 'use client'
 
 import Link from 'next/link'
-import { Swords, ListTree, Smartphone, Wand2 } from 'lucide-react'
+import { Swords, Smartphone } from 'lucide-react'
 import { Card } from '@/components/card'
 
 const MODES = [
-  { href: '/missions', label: 'Missions', desc: 'Mission, task and agent state', icon: ListTree },
   { href: '/forge', label: 'The Forge', desc: 'Autonomous coding agent', icon: Swords },
-  { href: '/scribe', label: 'Prompt Engineer', desc: 'Prompt engineering lab', icon: Wand2 },
-  { href: '/m/status', label: 'Shard', desc: 'Mobile shell', icon: Smartphone },
+  { href: '/m/inbox', label: 'Shard', desc: 'Mobile shell', icon: Smartphone },
 ]
 
 export function ModeLauncher() {

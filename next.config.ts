@@ -6,13 +6,11 @@ const nextConfig: NextConfig = {
   // listed explicitly or route compilation hangs trying to bundle the
   // .node binary. See src/lib/terminal/pty-manager.ts.
   serverExternalPackages: ["node-pty"],
-  // The Cruise enable route reads the runner templates from cruise-runner/ at
-  // runtime and commits them into the target repo. These files aren't imported
-  // as modules, so Vercel's tracer won't bundle them unless we force-include.
+  // Overnight R&D reads its runner templates from overnight-runner/ at
+  // runtime and commits them into the target repo. These files aren't
+  // imported as modules, so Vercel's tracer won't bundle them unless we
+  // force-include.
   outputFileTracingIncludes: {
-    '/api/cruise/repos/enable': ['./cruise-runner/**'],
-    // Same arrangement for Overnight R&D — the dispatch route provisions the
-    // scratch repo by committing these into it.
     '/api/lab/overnight/dispatch': ['./overnight-runner/**'],
   },
   // Route renames (Golem rebrand): redirect old paths to new ones

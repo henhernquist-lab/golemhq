@@ -13,28 +13,22 @@ interface Crumb {
 const CRUMBS: Record<string, Crumb[]> = {
   '/': [{ label: 'Home', href: '/' }],
   '/forge': [{ label: 'Workspace', href: '/' }, { label: 'The Forge' }],
-  '/scribe': [{ label: 'Workspace', href: '/' }, { label: 'Prompt Engineer' }],
   '/lab': [{ label: 'Workspace', href: '/' }, { label: 'Lab' }],
   '/resources': [{ label: 'Library', href: '/' }, { label: 'Tools' }],
   '/prompts': [{ label: 'Library', href: '/' }, { label: 'Prompts' }],
   '/resources/memory': [{ label: 'Library', href: '/' }, { label: 'Memory' }],
-  '/golem': [{ label: 'Workspace', href: '/' }, { label: 'The Room' }],
   '/usage': [{ label: 'Platform', href: '/' }, { label: 'Usage' }],
-  '/missions': [{ label: 'Workspace', href: '/' }, { label: 'Missions' }],
   '/settings': [{ label: 'System', href: '/' }, { label: 'Settings' }],
 }
 
 const DESCRIPTIONS: Record<string, string> = {
   '/': 'Dashboard overview',
   '/forge': 'Autonomous coding agent',
-  '/scribe': 'Prompt engineering lab',
   '/lab': 'Experiments and overnight runs',
   '/resources': 'Built-in tools and resources',
   '/prompts': 'Saved prompts and recipes',
   '/resources/memory': 'Saved facts and context',
-  '/golem': 'Golem HQ 3D workspace — real agent activity',
   '/usage': 'Track tokens, cost, and alerts',
-  '/missions': 'Mission, task and agent state',
   '/settings': 'Manage your account and integrations',
 }
 

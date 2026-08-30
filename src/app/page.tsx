@@ -3,7 +3,6 @@ import { DashboardLayout } from '@/components/dashboard/dashboard-layout'
 import { ApertureBriefingCard } from '@/components/dashboard/aperture-briefing-card'
 import { ActivityStrip } from '@/components/dashboard/activity-strip'
 import { ModelStatusCard } from '@/components/dashboard/model-status-card'
-import { CruiseStatusCard } from '@/components/dashboard/cruise-status-card'
 import { ModeLauncher } from '@/components/dashboard/mode-launcher'
 import { MemoryFeedCard } from '@/components/dashboard/memory-feed-card'
 import { RepoSummariesCard } from '@/components/dashboard/repo-summaries-card'
@@ -22,15 +21,12 @@ export default function DashboardPage() {
         </section>
 
         {/* Live state row */}
-        <section aria-label="Live state" className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+        <section aria-label="Live state" className="grid grid-cols-1 gap-4 lg:grid-cols-2">
           <Suspense fallback={<CardSkeleton />}>
             <ActivityStrip />
           </Suspense>
           <Suspense fallback={<CardSkeleton />}>
             <ModelStatusCard />
-          </Suspense>
-          <Suspense fallback={<CardSkeleton />}>
-            <CruiseStatusCard />
           </Suspense>
         </section>
 

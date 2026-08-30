@@ -2,7 +2,7 @@
 
 import { usePathname } from 'next/navigation'
 import Link from 'next/link'
-import { Bell, Activity, Grid3X3, type LucideIcon } from 'lucide-react'
+import { Bell, Grid3X3, type LucideIcon } from 'lucide-react'
 
 interface Tab {
   label: string
@@ -13,7 +13,6 @@ interface Tab {
 
 const TABS: Tab[] = [
   { label: 'Inbox', path: '/m/inbox', icon: Bell },
-  { label: 'Status', path: '/m/status', icon: Activity },
   { label: 'Tools', path: '/m/tools', icon: Grid3X3 },
 ]
 
