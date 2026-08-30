@@ -75,7 +75,9 @@ export async function POST(req: Request) {
   // routed via HF Inference Providers. Trust of the id itself is fine: routing
   // is inert for anything that isn't a real, addable model.
   const selectedModel: string =
-    CHAT_MODELS.includes(model) || isCommunityModelId(model) ? model : DEFAULT_MODEL
+    CHAT_MODELS.includes(model) || (typeof model === 'string' && isCommunityModelId(model))
+      ? model
+      : DEFAULT_MODEL
 
   // Output-token budget for this model. Groq counts `prompt + max_tokens`
   // against a rolling per-minute allowance even when the reply is short, so a
@@ -163,7 +165,12 @@ export async function POST(req: Request) {
       ? `\n\nSESSION FOCUS: ${sessionFocus.id.toUpperCase()} — the user has set a custom posture for this session. Adopt a tone and approach that matches this label.`
       : ''
 
-  const session = await auth()
+  let session
+  try {
+    session = await auth()
+  } catch (err) {
+    console.error('[chat/route] auth() failed:', err)
+  }
   const googleId    = (session?.user as { id?: string })?.id
   const githubToken = (session as { githubToken?: string } | null)?.githubToken
   const uid = await resolveResourceUserId(googleId ?? null)
