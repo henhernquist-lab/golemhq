@@ -185,14 +185,26 @@ export function FoundryModelPanel({
                 </div>
               )}
 
-              {/* Carry the experimental warning onto anything added this way. */}
+              {/* Carry the experimental warning onto anything added this way.
+                  Two real routes now, not one: openRouterId means this model
+                  routes through OpenRouter — same client factory every
+                  first-party model uses, no cold-start, genuinely usable by
+                  Cruise and the Planner's model override, not just Chat.
+                  Without it, HF Inference Providers still serves it — that
+                  path keeps its own real caveat (cold-start latency, no
+                  warm-up call outside the Chat route) rather than getting a
+                  "works everywhere" claim it hasn't earned yet. */}
               {addedToEnry ? (
                 <p className="mt-1.5 text-center font-mono text-[9px] leading-relaxed text-warning/70">
-                  Added as an experimental, unvetted community model. Manually selectable in Chat only — never used by Cruise or any autonomous path.
+                  {entry.openRouterId
+                    ? 'Added as an experimental, unvetted community model — routed through OpenRouter. Selectable anywhere a model id is accepted: Chat, Cruise, the Planner\'s model override.'
+                    : 'Added as an experimental, unvetted community model, served via Hugging Face. Selectable outside Chat too, but the first call after a while idle can be slow (15–45s cold-start) with no warm-up outside the Chat route — a tight autonomous timeout can hit that.'}
                 </p>
               ) : entry.servable ? (
                 <p className="mt-1.5 text-center font-mono text-[9px] leading-relaxed text-muted-foreground/50">
-                  Experimental &amp; unvetted. Adds to the Chat picker (marked Community), served via Hugging Face — first message may be slow while the model cold-starts.
+                  {entry.openRouterId
+                    ? 'Experimental & unvetted. Adds to the Chat picker (marked Community), routed through OpenRouter — no cold-start, usable from Cruise and the Planner\'s model override too.'
+                    : 'Experimental & unvetted. Adds to the Chat picker (marked Community), served via Hugging Face — first message may be slow while the model cold-starts.'}
                 </p>
               ) : null}
               {enryError && (

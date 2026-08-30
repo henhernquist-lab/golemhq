@@ -1,6 +1,6 @@
 import { supabase } from '@/lib/supabase'
 import { isTableMissing } from '@/lib/usage/log'
-import { COMMUNITY_MODEL_PREFIX } from '@/lib/nim'
+import { COMMUNITY_MODEL_PREFIX, COMMUNITY_OPENROUTER_PREFIX } from '@/lib/nim'
 import { BLACK_MARKET_CATALOG, type BlackMarketModel } from '@/lib/lab/foundry'
 
 // ───────────────────────────────────────────────────────────────────
@@ -129,24 +129,43 @@ export type AddResult =
 
 /**
  * Add a catalog model to the user's registry. Validates it's a known catalog
- * repo and that a live HF provider serves it, then persists. Idempotent-ish:
- * a duplicate add returns the existing model.
+ * repo, then persists. Idempotent-ish: a duplicate add returns the existing
+ * model.
+ *
+ * Two real routes, checked in order:
+ *  1. entry.openRouterId, when the catalog curated one (verified live against
+ *     OpenRouter's own /models API — see foundry.ts). This is the "actually
+ *     works everywhere" path: no HF cold-start, same client factory every
+ *     first-party model uses, so any caller that accepts a modelId string
+ *     already works with it.
+ *  2. Otherwise, the original HF Inference Providers path — live servability
+ *     resolved against HF's own mapping, exactly as before.
+ * A model with neither is genuinely not servable, and that's still reported
+ * honestly rather than faked.
  */
 export async function addCommunityModel(userId: string, hfId: string): Promise<AddResult> {
   const entry = catalogEntry(hfId)
   if (!entry) return { ok: false, error: 'Unknown model — not in the Black Market catalog.', status: 400 }
 
-  const serv = await resolveServability(hfId)
-  if (!serv.servable || !serv.provider) {
-    return { ok: false, error: serv.reason ?? 'This model has no available inference provider.', status: 422 }
+  let modelId: string
+  let provider: string
+  if (entry.openRouterId) {
+    modelId = `${COMMUNITY_OPENROUTER_PREFIX}${entry.openRouterId}`
+    provider = 'openrouter'
+  } else {
+    const serv = await resolveServability(hfId)
+    if (!serv.servable || !serv.provider) {
+      return { ok: false, error: serv.reason ?? 'This model has no available inference provider.', status: 422 }
+    }
+    modelId = `${COMMUNITY_MODEL_PREFIX}${hfId}:${serv.provider}`
+    provider = serv.provider
   }
 
-  const modelId = `${COMMUNITY_MODEL_PREFIX}${hfId}:${serv.provider}`
   const row = {
     user_id: userId,
     model_id: modelId,
     hf_id: hfId,
-    provider: serv.provider,
+    provider,
     label: entry.name,
     company: entry.creator,
     description: `Community · ${entry.baseModel} · experimental, unvetted.`,

@@ -9,7 +9,7 @@
 // the call rather than after.
 
 import { generateText } from 'ai'
-import { getChatModel, parseJsonLoose, DEFAULT_MODEL_ID, getModelMeta } from '@/lib/nim'
+import { getChatModel, parseJsonLoose, DEFAULT_MODEL_ID, getModelMeta, isCommunityModelId, isModelConfigured } from '@/lib/nim'
 import {
   BUDGET_EXCEEDED_EVENT,
   checkBudget,
@@ -234,7 +234,14 @@ export async function planMission(
   }
 
   const modelId = options.modelId ?? DEFAULT_MODEL_ID
-  if (!getModelMeta(modelId)) throw new PlannerError(`planMission: unknown model "${modelId}"`)
+  // getModelMeta only resolves MODEL_LIST entries — a Black Market model is
+  // per-user and lives in Supabase, not there, so it needs its own check
+  // rather than being rejected as "unknown". isModelConfigured still refuses
+  // one with no real route (no OpenRouter/HF key), which is the property
+  // this gate actually cares about — a model the Planner cannot call.
+  if (!getModelMeta(modelId) && !(isCommunityModelId(modelId) && isModelConfigured(modelId))) {
+    throw new PlannerError(`planMission: unknown model "${modelId}"`)
+  }
 
   // Grounding, gathered after the cap check so a halted mission never pays for
   // it. Never throws — planning with no context beats not planning at all — so

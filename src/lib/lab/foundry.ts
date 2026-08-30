@@ -39,6 +39,18 @@ export type DiscoveryBadge =
 export interface BlackMarketModel {
   /** Hugging Face repo id — must be a real, verified repo. */
   hfId: string
+  /**
+   * OpenRouter slug for this same model, when one exists — confirmed live
+   * against OpenRouter's own /models API and a real completion, never
+   * guessed. When set, adding this model routes through OpenRouter instead
+   * of HF Inference Providers: no cold-start warm-up needed, and — because
+   * it uses the same client factory (nimClientFor/getChatModel) every
+   * first-party model does — it becomes usable by any caller that already
+   * accepts a modelId string (Cruise's /api/cruise/llm route, the Planner's
+   * model override), not just the Chat picker. Omitted when no OpenRouter
+   * listing exists; the model then still routes through HF as before.
+   */
+  openRouterId?: string
   name: string
   creator: string
   baseModel: string
@@ -275,6 +287,12 @@ export const CORE_COMMUNITY_MODELS: BlackMarketModel[] = [
   },
   {
     hfId: "meta-llama/Llama-3.3-70B-Instruct",
+    // Confirmed live 2026-08-30: real completion via OpenRouter, HTTP 200,
+    // served by SambaNova. Cheap, not free ($0.71/$0.71 per 1M tokens) —
+    // this catalog is already labeled experimental/unvetted, so a small,
+    // clearly-priced OpenRouter route serves that better than staying
+    // HF-only for lack of a free option.
+    openRouterId: "meta-llama/llama-3.3-70b-instruct",
     name: "Llama 3.3 70B Instruct",
     creator: "Meta",
     baseModel: "Llama 3.3",
@@ -642,6 +660,9 @@ export const DAILY_DISCOVERY_POOL: BlackMarketModel[] = [
   },
   {
     hfId: "Qwen/Qwen3-30B-A3B",
+    // Confirmed live 2026-08-30: real completion via OpenRouter, HTTP 200,
+    // served by DeepInfra. Cheap, not free ($0.12/$0.50 per 1M tokens).
+    openRouterId: "qwen/qwen3-30b-a3b",
     name: "Qwen 3 30B A3B",
     creator: "Alibaba Cloud",
     baseModel: "Qwen 3",

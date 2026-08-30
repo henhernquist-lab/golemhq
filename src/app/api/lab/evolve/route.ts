@@ -2,20 +2,38 @@ import { auth } from '@/lib/auth'
 import { resolveResourceUserId } from '@/lib/resource-user'
 import { insertEvolutionRun, updateEvolutionRun } from '@/lib/lab/db'
 import { generateText } from 'ai'
-import { nimClientFor, parseJsonLoose } from '@/lib/nim'
+import { nimClientFor, parseJsonLoose, listConfiguredModels, DEFAULT_MODEL_ID } from '@/lib/nim'
 import type { EvolutionCandidate } from '@/lib/lab/types'
 
 export const maxDuration = 120
 
-// Three models used for the evolutionary fan-out. DeepSeek is the default
-// and strongest; MiniMax and Qwen provide alternative solution perspectives.
-const EVOLVE_MODELS = [
-  { id: 'deepseek-ai/deepseek-v4-flash', label: 'DeepSeek V4 Flash' },
-  { id: 'z-ai/glm-5.2', label: 'GLM 5.2' },
-  { id: 'llama-3.3-70b-versatile', label: 'Llama 3.3 70B' },
-] as const
+const EVOLVE_FANOUT_SIZE = 3
 
-const SYNTHESIS_MODEL = 'z-ai/glm-5.2'
+/**
+ * Models for the evolutionary fan-out, read live from the registry instead
+ * of a hardcoded array. The previous list (deepseek-ai/deepseek-v4-flash,
+ * z-ai/glm-5.2, llama-3.3-70b-versatile) named three models that are ALL now
+ * retired at their providers (410/410/404) — Evolution would have failed
+ * every candidate before anyone noticed, the same class of silent-failure
+ * bug B-20 fixed for the Planner. listConfiguredModels() already excludes
+ * retired entries and anything whose provider key isn't set, so whatever it
+ * returns is genuinely callable right now.
+ *
+ * Computed at request time, not module load: a Vercel serverless instance
+ * can stay warm across deploys/env changes, and a route that decided its
+ * model list once at cold-start could keep offering a model that's since
+ * been retired.
+ */
+function evolveModels(): { id: string; label: string }[] {
+  return listConfiguredModels('chat')
+    .slice(0, EVOLVE_FANOUT_SIZE)
+    .map((m) => ({ id: m.id, label: m.label }))
+}
+
+// The most reliable configured model, not a hardcoded id — DEFAULT_MODEL_ID
+// carries that judgment already (see its own doc comment in nim.ts) and this
+// reuses it rather than picking a second "default" that could drift from it.
+const SYNTHESIS_MODEL = DEFAULT_MODEL_ID
 const SYNTHESIS_THRESHOLD = 0.85
 const MIN_OUTPUT_LENGTH = 50
 
@@ -153,9 +171,7 @@ Your task:
 {
   "hybrid_code": "the complete hybrid implementation",
   "trait_breakdown": {
-    "DeepSeek V4 Pro": "specific trait from that candidate",
-    "GLM 5.2": "specific trait from that candidate",
-    "Llama 3.3 70B": "specific trait from that candidate"
+${candidates.map((c) => `    "${c.model_label}": "specific trait from that candidate"`).join(',\n')}
   },
   "reasoning": "2-3 sentences explaining the synthesis choices"
 }
@@ -210,9 +226,10 @@ export async function POST(req: Request) {
 
   const startedAt = Date.now()
 
-  // Step 1: Fan out to all 3 models in parallel.
+  // Step 1: Fan out to whatever's actually configured right now, in parallel.
+  const models = evolveModels()
   const results = await Promise.allSettled(
-    EVOLVE_MODELS.map((m) => generateCandidate(m.id, m.label, prompt)),
+    models.map((m) => generateCandidate(m.id, m.label, prompt)),
   )
 
   const candidates: EvolutionCandidate[] = results.map((r) => {

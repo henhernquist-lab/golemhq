@@ -317,6 +317,61 @@ export const MODEL_LIST: ModelMeta[] = [
     // Rate limits unconfirmed — lean prompt is the safest default.
     systemPromptTier: 'haiku',
   },
+  {
+    // Slug confirmed live against OpenRouter's own /models API — not the same
+    // model as the retired z-ai/glm-5.2 entry above (that one is NIM-routed
+    // and dead; this is OpenRouter's free tier of the same weights, a
+    // distinct id so both stay independently resolvable).
+    //
+    // Qualified on the planner, not on a ping — same bar as DEFAULT_MODEL_ID.
+    // scripts/verify-openrouter-models.mjs, three real planMission runs:
+    // 0/3. Every run failed with "Provider returned error" after 3 SDK
+    // retries; a direct completion probe the same day got a 429 "temporarily
+    // rate-limited upstream" from OpenRouter. Shared free-tier capacity, not
+    // a config problem — but 0/3 on the qualifying method is 0/3. Left
+    // selectable and honestly labeled rather than removed, matching
+    // deepseek-ai/deepseek-v4-pro's pattern below: re-check with the same
+    // script before trusting it again.
+    id: 'z-ai/glm-5.2:free',
+    label: 'GLM 5.2 (OpenRouter, free)',
+    company: 'Z.ai (OpenRouter)',
+    description: 'Free-tier GLM 5.2 via OpenRouter. Shared capacity — can be rate-limited at peak.',
+    scopes: ['chat', 'drive'],
+    defaultEffort: 'medium',
+    systemPromptTier: 'sonnet',
+    degraded: 'OpenRouter free-tier capacity: 0/3 real planMission runs succeeded (all "Provider returned error"; a direct probe the same day got 429 rate-limited). Re-check with scripts/verify-openrouter-models.mjs.',
+  },
+  {
+    // Slug confirmed live against OpenRouter's /models API.
+    //
+    // Qualified on the planner: scripts/verify-openrouter-models.mjs, three
+    // real planMission runs: 2/3 (run 2 failed the same "Provider returned
+    // error" as GLM 5.2:free above — shared OpenRouter free-tier condition,
+    // not specific to this model). Selectable, not default-worthy.
+    id: 'poolside/laguna-xs-2.1:free',
+    label: 'Laguna XS 2.1 (OpenRouter, free)',
+    company: 'Poolside (OpenRouter)',
+    description: 'Small, fast free-tier model via OpenRouter.',
+    scopes: ['chat', 'drive'],
+    defaultEffort: 'medium',
+    systemPromptTier: 'sonnet',
+    degraded: 'OpenRouter free-tier capacity: 2/3 real planMission runs succeeded ("Provider returned error" on 1/3). Re-check with scripts/verify-openrouter-models.mjs.',
+  },
+  {
+    // Slug confirmed live against OpenRouter's /models API — free-only, no
+    // paid tier exists for this one on OpenRouter's catalog.
+    //
+    // Qualified on the planner: scripts/verify-openrouter-models.mjs, three
+    // real planMission runs, 3/3 — 3-4 tasks every time, 3.4-4.1s. The only
+    // one of the three new OpenRouter models that cleared this bar clean.
+    id: 'inclusionai/ling-3.0-flash-fin:free',
+    label: 'Ling 3.0 Flash Fin (OpenRouter, free)',
+    company: 'InclusionAI (OpenRouter)',
+    description: 'Free-tier finance-tuned Ling 3.0 Flash via OpenRouter.',
+    scopes: ['chat', 'drive'],
+    defaultEffort: 'medium',
+    systemPromptTier: 'sonnet',
+  },
 ]
 
 // Default chat model — falls back here if a request supplies an unknown id.
@@ -432,20 +487,48 @@ function patchSseLine(line: string): string {
 const NIM_BASE = 'https://integrate.api.nvidia.com/v1'
 const GROQ_BASE = 'https://api.groq.com/openai/v1'
 // Hugging Face Inference Providers router — OpenAI-compatible. Community
-// models added from The Black Market route here (see COMMUNITY_MODEL_PREFIX).
+// models added from The Black Market route here (see COMMUNITY_MODEL_PREFIX)
+// when no OpenRouter slug is curated for them.
 const HF_ROUTER_BASE = 'https://router.huggingface.co/v1'
+// OpenRouter — OpenAI-compatible, one key routes to hundreds of hosted
+// models. Used both for first-party MODEL_LIST entries (below) and as the
+// real routing target for Black Market models once a catalog entry names a
+// verified OpenRouter slug (see COMMUNITY_OPENROUTER_MARKER).
+const OPENROUTER_BASE = 'https://openrouter.ai/api/v1'
 
 // ── Community models (The Black Market) ─────────────────────────────
 // Community models aren't in the static MODEL_LIST/PROVIDERS above — they're
 // added at runtime and persisted in Supabase (community_models). Their id is
-// self-describing so routing needs no DB lookup at call time:
-//   community:<hfId>:<provider>
-//   e.g. community:NousResearch/Hermes-3-Llama-3.1-8B:featherless-ai
-// The part after the prefix is exactly the model param the HF router expects.
+// self-describing so routing needs no DB lookup at call time. Two shapes,
+// two real backends — this used to be HF-only, which is why every added
+// model was "manually selectable in Chat only, never used by Cruise or any
+// autonomous path": HF Inference Providers' cold-start warm-up
+// (warmCommunityModel) and per-repo servability checks made it unsuitable
+// for an unattended caller, so nothing autonomous was ever wired to accept
+// one. OpenRouter has neither problem — a curated catalog entry that names
+// a verified OpenRouter slug routes through the SAME client factory
+// (nimClientFor/getChatModel) every first-party model uses, so any caller
+// that already accepts a modelId string — Cruise's /api/cruise/llm route,
+// the Planner's model override — works with one today, no special-casing
+// needed at the call site.
+//
+//   community:<hfId>:<provider>        e.g. community:NousResearch/Hermes-3-Llama-3.1-8B:featherless-ai
+//   community-or:<openRouterSlug>      e.g. community-or:qwen/qwen3-30b-a3b:free
+//
+// The part after the `community:` prefix is exactly the model param the HF
+// router expects. The part after `community-or:` is exactly the model param
+// OpenRouter expects — passed through verbatim, colons (":free" variants)
+// included, since only the marker prefix itself is stripped.
 export const COMMUNITY_MODEL_PREFIX = 'community:'
+export const COMMUNITY_OPENROUTER_PREFIX = 'community-or:'
 
 export function isCommunityModelId(id: string): boolean {
-  return id.startsWith(COMMUNITY_MODEL_PREFIX)
+  return id.startsWith(COMMUNITY_MODEL_PREFIX) || id.startsWith(COMMUNITY_OPENROUTER_PREFIX)
+}
+
+/** True for a Black Market model specifically routed through OpenRouter, not HF. */
+export function isCommunityOpenRouterModelId(id: string): boolean {
+  return id.startsWith(COMMUNITY_OPENROUTER_PREFIX)
 }
 
 /** Returns true if the model routes through Groq (known tool-calling quirk at high tool counts). */
@@ -453,8 +536,9 @@ export function isGroqModel(id: string): boolean {
   return id === 'llama-3.3-70b-versatile' || id === 'openai/gpt-oss-120b' || id === 'llama-3.1-8b-instant'
 }
 
-/** The HF-router model param for a community id (strips the marker prefix). */
+/** The real provider model param for a community id (strips whichever marker prefix applies). */
 export function communityRouteParam(id: string): string {
+  if (isCommunityOpenRouterModelId(id)) return id.slice(COMMUNITY_OPENROUTER_PREFIX.length)
   return id.slice(COMMUNITY_MODEL_PREFIX.length)
 }
 
@@ -518,6 +602,20 @@ const PROVIDERS: Record<string, ProviderConfig> = {
   'anthropic/claude-3.5-sonnet': {
     baseURL: 'https://models.github.ai/inference',
     getApiKey: () => process.env.GITHUB_MODELS_TOKEN ?? process.env.GITHUB_MODELS_API_KEY ?? '',
+  },
+  // OpenRouter free-tier models. All three share the OpenRouter
+  // OpenAI-compatible endpoint and OPENROUTER_API_KEY.
+  'z-ai/glm-5.2:free': {
+    baseURL: OPENROUTER_BASE,
+    getApiKey: () => process.env.OPENROUTER_API_KEY ?? '',
+  },
+  'poolside/laguna-xs-2.1:free': {
+    baseURL: OPENROUTER_BASE,
+    getApiKey: () => process.env.OPENROUTER_API_KEY ?? '',
+  },
+  'inclusionai/ling-3.0-flash-fin:free': {
+    baseURL: OPENROUTER_BASE,
+    getApiKey: () => process.env.OPENROUTER_API_KEY ?? '',
   },
 }
 
@@ -603,12 +701,21 @@ export function providerTargetFor(id: string): { baseURL: string; apiKey: string
 }
 
 export function isModelConfigured(id: string): boolean {
+  if (isCommunityOpenRouterModelId(id)) return Boolean(process.env.OPENROUTER_API_KEY)
   if (isCommunityModelId(id)) return Boolean(hfRouterKey())
   return Boolean(PROVIDERS[id]?.getApiKey())
 }
 
 export function nimClientFor(model?: string) {
   const id = model ?? DEFAULT_MODEL_ID
+  // Checked before the general community branch below — an OpenRouter-routed
+  // Black Market id also satisfies isCommunityModelId(), and would otherwise
+  // be sent to the HF router, which does not know its slug.
+  if (isCommunityOpenRouterModelId(id)) {
+    const apiKey = process.env.OPENROUTER_API_KEY ?? ''
+    if (!apiKey) throw new Error('No OpenRouter API key configured (OPENROUTER_API_KEY)')
+    return createOpenAI({ baseURL: OPENROUTER_BASE, apiKey })
+  }
   if (isCommunityModelId(id)) {
     const apiKey = hfRouterKey()
     if (!apiKey) throw new Error('No Hugging Face API key configured (HUGGINGFACE_API_KEY)')
@@ -651,7 +758,9 @@ export async function warmCommunityModel(
   id: string,
   opts: { attempts?: number; timeoutMs?: number; gapMs?: number } = {},
 ): Promise<boolean> {
-  if (!isCommunityModelId(id)) return true
+  // OpenRouter has no equivalent cold-start delay to hide — its own
+  // upstream providers stay warm — so there is nothing for this to retry.
+  if (!isCommunityModelId(id) || isCommunityOpenRouterModelId(id)) return true
   const apiKey = hfRouterKey()
   if (!apiKey) return false
   // Defaults are bounded so a caller with a tight request budget (e.g. the

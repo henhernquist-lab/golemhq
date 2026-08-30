@@ -22,7 +22,7 @@ import { readRequestJson } from '@/lib/request-json'
 import { createMission, listTasks, MissionStoreError, updateMissionStatus } from '@/lib/missions/store'
 import { planMission, PlannerError, BudgetExceededError } from '@/lib/missions/planner'
 import { enterPlanGate } from '@/lib/missions/plan-approval'
-import { listModels, DEFAULT_MODEL_ID } from '@/lib/nim'
+import { listModels, DEFAULT_MODEL_ID, isCommunityModelId, isModelConfigured } from '@/lib/nim'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -53,12 +53,20 @@ export async function POST(req: Request) {
   // refused here rather than after the mission row exists and the spend has
   // started. planMission has always accepted a modelId — nothing exposed it,
   // so the only way to plan with anything but the default was a script.
+  //
+  // A Black Market model is a second valid shape listModels() never returns
+  // (it's per-user, persisted in Supabase, not the static registry) — accepted
+  // here when it has a real, configured route (OpenRouter or HF), which is
+  // exactly what makes it a real autonomous-path choice rather than the
+  // Chat-only decoration it used to be.
   const requestedModel = typeof modelId === 'string' ? modelId.trim() : ''
-  if (requestedModel && !listModels().some((m) => m.id === requestedModel)) {
+  const isKnownFirstParty = listModels().some((m) => m.id === requestedModel)
+  const isConfiguredCommunity = isCommunityModelId(requestedModel) && isModelConfigured(requestedModel)
+  if (requestedModel && !isKnownFirstParty && !isConfiguredCommunity) {
     const available = listModels().map((m) => m.id)
     return Response.json(
       {
-        error: `Unknown or retired model "${requestedModel}". Available: ${available.join(', ')}`,
+        error: `Unknown, retired, or unconfigured model "${requestedModel}". Available: ${available.join(', ')}`,
         kind: 'model',
         available,
       },

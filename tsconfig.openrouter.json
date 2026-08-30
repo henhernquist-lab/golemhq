@@ -1,0 +1,19 @@
+// Scoped typecheck for the OpenRouter + Black Market build.
+//
+// The whole-project `tsc --noEmit` gets SIGTERM'd in this container regardless
+// of heap size (see CLAUDE.md), so the roots are narrowed to the files this
+// change touched. TypeScript still follows every import out of them.
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": { "incremental": false },
+  "include": [
+    "next-env.d.ts",
+    "src/lib/nim.ts",
+    "src/lib/missions/planner.ts",
+    "src/app/api/missions/start/route.ts",
+    "src/lib/lab/foundry.ts",
+    "src/lib/models/community.ts",
+    "src/app/api/lab/evolve/route.ts",
+    "src/components/lab/foundry-panel.tsx"
+  ]
+}
